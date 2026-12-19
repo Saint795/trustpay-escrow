@@ -2392,3 +2392,344 @@ fn test_arbiter_14_day_inactivity_slashing_accounting() {
 
 
 
+
+#[test]
+fn test_approve_partial_milestone_then_resubmit_and_complete() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000);
+
+    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract(token_admin);
+    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+    let token_client = token::Client::new(&env, &token_contract);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let p_id = escrow_client.create_project(
+        &client_addr,
+        &Some(freelancer_addr.clone()),
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+
+    let hash = String::from_str(&env, "ipfs://QmPartialMilestone");
+    escrow_client.submit_milestone(&p_id, &0, &hash);
+
+    // Release 600 of 1,000 immediately; the unpaid 400 moves to InRevision.
+    escrow_client.approve_partial_milestone(&p_id, &0, &600);
+    assert_eq!(token_client.balance(&freelancer_addr), 600);
+    let project = escrow_client.get_project(&p_id);
+    let milestone = project.milestones.get(0).unwrap();
+    assert_eq!(milestone.amount, 400);
+    assert_eq!(milestone.state, MilestoneState::InRevision);
+    assert_eq!(milestone.submitted_at, 0);
+    assert_eq!(project.remaining_amount, 400);
+    assert_eq!(project.state, ProjectState::Active);
+
+    // Resubmit and approve the remaining balance to complete the project.
+    escrow_client.submit_milestone(&p_id, &0, &hash);
+    escrow_client.approve_milestone(&p_id, &0, &None);
+    assert_eq!(token_client.balance(&freelancer_addr), 1000);
+    let project = escrow_client.get_project(&p_id);
+    assert_eq!(project.remaining_amount, 0);
+    assert_eq!(project.state, ProjectState::Completed);
+}
+
+#[test]
+#[should_panic(expected = "Partial release must be between 0 and the milestone amount")]
+fn test_approve_partial_milestone_rejects_full_amount() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract(token_admin);
+    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let p_id = escrow_client.create_project(
+        &client_addr,
+        &Some(freelancer_addr),
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+    escrow_client.submit_milestone(&p_id, &0, &String::from_str(&env, "ipfs://QmFull"));
+    escrow_client.approve_partial_milestone(&p_id, &0, &1000);
+}
+
+#[test]
+fn test_mutual_dispute_resume_with_dual_auth() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+
+    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract(token_admin);
+    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let p_id = escrow_client.lock_escrow(
+        &client_addr,
+        &freelancer_addr,
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+    escrow_client.raise_dispute(&client_addr, &p_id);
+    assert_eq!(escrow_client.get_project(&p_id).state, ProjectState::Disputed);
+
+    escrow_client.resume_disputed_project(&p_id);
+
+    let project = escrow_client.get_project(&p_id);
+    assert_eq!(project.state, ProjectState::Active);
+    assert_eq!(project.dispute_raised_at, 0);
+    assert!(escrow_client.get_dispute_proposal(&p_id).is_none());
+    assert_eq!(project.remaining_amount, 1000);
+}
+
+#[test]
+fn test_mutual_dispute_settlement_with_dual_auth() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract(token_admin);
+    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+    let token_client = token::Client::new(&env, &token_contract);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let p_id = escrow_client.lock_escrow(
+        &client_addr,
+        &freelancer_addr,
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+    escrow_client.raise_dispute(&freelancer_addr, &p_id);
+
+    escrow_client.settle_dispute_mutually(&p_id, &250, &750);
+
+    assert_eq!(token_client.balance(&client_addr), 250);
+    assert_eq!(token_client.balance(&freelancer_addr), 750);
+    let project = escrow_client.get_project(&p_id);
+    assert_eq!(project.state, ProjectState::Completed);
+    assert_eq!(project.remaining_amount, 0);
+}
+
+#[test]
+#[should_panic]
+fn test_mutual_dispute_resume_fails_with_single_party_auth() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract(token_admin);
+    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let p_id = escrow_client.lock_escrow(
+        &client_addr,
+        &freelancer_addr,
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+    escrow_client.raise_dispute(&client_addr, &p_id);
+
+    // Only the client authorizes; the freelancer's co-signature is missing.
+    env.mock_auths(&[MockAuth {
+        address: &client_addr,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "resume_disputed_project",
+            args: (p_id,).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    escrow_client.resume_disputed_project(&p_id);
+}
+
+#[test]
+fn test_arbiter_fee_split_across_two_voting_arbiters() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter1 = Address::generate(&env);
+    let arbiter2 = Address::generate(&env);
+    let arbiter3 = Address::generate(&env);
+
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract(token_admin);
+    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+    let token_client = token::Client::new(&env, &token_contract);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let mut arbiters = Vec::new(&env);
+    arbiters.push_back(arbiter1.clone());
+    arbiters.push_back(arbiter2.clone());
+    arbiters.push_back(arbiter3.clone());
+
+    let p_id = escrow_client.create_project_multisig(
+        &client_addr,
+        &Some(freelancer_addr.clone()),
+        &arbiters,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+
+    // 2% fee = 20 on the 1,000 escrow.
+    escrow_client.set_arbiter_fee_bps(&p_id, &200);
+    assert_eq!(escrow_client.get_arbiter_fee_bps(&p_id), 200);
+
+    escrow_client.raise_dispute(&client_addr, &p_id);
+    escrow_client.submit_dispute_ruling(&arbiter1, &p_id, &400, &600, &None);
+    assert!(escrow_client.submit_dispute_ruling(&arbiter2, &p_id, &400, &600, &None));
+
+    // Fee is charged pro-rata to both sides (8 + 12) and split evenly across the 2 voters.
+    assert_eq!(token_client.balance(&arbiter1), 10);
+    assert_eq!(token_client.balance(&arbiter2), 10);
+    assert_eq!(token_client.balance(&arbiter3), 0);
+    assert_eq!(token_client.balance(&client_addr), 392);
+    assert_eq!(token_client.balance(&freelancer_addr), 588);
+    assert_eq!(
+        token_client.balance(&client_addr)
+            + token_client.balance(&freelancer_addr)
+            + token_client.balance(&arbiter1)
+            + token_client.balance(&arbiter2),
+        1000
+    );
+    assert_eq!(escrow_client.get_project(&p_id).remaining_amount, 0);
+}
+
+#[test]
+fn test_arbiter_fee_is_zero_on_dispute_timeout() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+
+    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract(token_admin);
+    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+    let token_client = token::Client::new(&env, &token_contract);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let p_id = escrow_client.lock_escrow(
+        &client_addr,
+        &freelancer_addr,
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+    escrow_client.set_arbiter_fee_bps(&p_id, &200);
+    escrow_client.raise_dispute(&client_addr, &p_id);
+
+    env.ledger().set_timestamp(1_000_000 + 14 * 24 * 60 * 60);
+    escrow_client.resolve_dispute_timeout(&p_id, &true, &None);
+
+    assert_eq!(token_client.balance(&client_addr), 500);
+    assert_eq!(token_client.balance(&freelancer_addr), 500);
+    assert_eq!(token_client.balance(&arbiter_addr), 0);
+}
+
+#[test]
+#[should_panic(expected = "Arbiter fee exceeds 500 bps cap")]
+fn test_arbiter_fee_above_cap_fails() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract(token_admin);
+    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let p_id = escrow_client.lock_escrow(
+        &client_addr,
+        &freelancer_addr,
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+    escrow_client.set_arbiter_fee_bps(&p_id, &501);
+}
