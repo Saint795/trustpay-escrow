@@ -394,3 +394,30 @@ export async function fetchReputationProfile(
 
   return deriveDeterministicReputation(address, isTestnet);
 }
+
+export interface ProjectListFilters {
+  q?: string;
+  category?: string;
+  status?: string;
+  token?: string;
+  sort?: string;
+}
+
+/**
+ * Builds the query string for `GET /api/projects`. Search, category, status, token and sort are
+ * forwarded to the server so filtering applies across all pages; empty values and the "All"
+ * placeholder are omitted.
+ */
+export function buildProjectsQuery(
+  page: number,
+  limit: number,
+  filters: ProjectListFilters = {},
+  extra: Record<string, string | undefined> = {},
+): string {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  for (const [key, value] of Object.entries({ ...filters, ...extra })) {
+    const v = value?.trim();
+    if (v && v !== 'All') params.set(key, v);
+  }
+  return params.toString();
+}

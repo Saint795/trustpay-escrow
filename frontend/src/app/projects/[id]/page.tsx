@@ -15,7 +15,7 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
+import { Address, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 
 import { Milestone, Project } from '@/types';
 import { ImageLightboxModal } from '@/components/ImageLightboxModal';
@@ -33,6 +33,9 @@ import { authFetch } from '@/lib/api';
 import { CryptoId } from '@/components/ui/CryptoId';
 
 import { useEscapeKey } from '@/hooks/useEscapeKey';
+import { useProjectRealtimeSync, applyOnchainPatch } from '@/hooks/useProjectRealtimeSync';
+import { useSorobanPreflightInspector } from '@/hooks/useSorobanPreflightInspector';
+import { parseUnitsToStroops } from '@/lib/stroops';
 import { useA11yAnnouncer } from '@/components/A11yLiveAnnouncer';
 import { MilestoneCertificateButton } from '@/components/MilestoneCertificateButton';
 import { SUPPORTED_TOKENS } from '@/config/tokens';
@@ -235,6 +238,15 @@ export default function ProjectDetailsPage() {
     if (!projectId) return;
     fetchProject();
   }, [projectId]);
+
+  // Shared pre-flight simulation: every on-chain action below is gated on the user proceeding
+  const { inspectorTransaction, runPreflightInspection, handleInspectorClose, handleInspectorProceed } =
+    useSorobanPreflightInspector();
+
+  // Patch live on-chain updates into state in place (no skeleton flicker / full refetch)
+  useProjectRealtimeSync(projectId, (payload) => {
+    setProject((prev) => (prev ? applyOnchainPatch(prev, payload) : prev));
+  });
 
   // Prompt for review when project is completed (#312)
   useEffect(() => {
@@ -492,6 +504,18 @@ export default function ProjectDetailsPage() {
       `milestone-${activeDeliverableModal.id}-${Date.now()}`;
     const finalHash = await computeDeliverableHash(sourceForHash);
 
+    const submitFootprint = await runPreflightInspection({
+      contractAddress: DEFAULT_ESCROW_CONTRACT_ID,
+      functionName: 'submit_milestone',
+      args: [
+        nativeToScVal(BigInt(onChainId), { type: 'u64' }),
+        nativeToScVal(Number(activeDeliverableModal.milestone_index), { type: 'u32' }),
+        nativeToScVal(finalHash, { type: 'string' }),
+      ],
+      description: `Submit deliverable for milestone #${activeDeliverableModal.milestone_index + 1}`,
+    });
+    if (!submitFootprint) return;
+
     setTxState({
       isOpen: true,
       stage: 'preparing',
@@ -553,6 +577,17 @@ export default function ProjectDetailsPage() {
     }
 
     const onChainId = project.project_id_onchain ?? 1;
+
+    const revisionFootprint = await runPreflightInspection({
+      contractAddress: DEFAULT_ESCROW_CONTRACT_ID,
+      functionName: 'request_revision',
+      args: [
+        nativeToScVal(BigInt(onChainId), { type: 'u64' }),
+        nativeToScVal(Number(activeRevisionModal.milestone_index), { type: 'u32' }),
+      ],
+      description: `Request revision for milestone #${activeRevisionModal.milestone_index + 1}`,
+    });
+    if (!revisionFootprint) return;
 
     setTxState({
       isOpen: true,
@@ -648,6 +683,18 @@ export default function ProjectDetailsPage() {
 
     const onChainId = project.project_id_onchain ?? 1;
 
+    const approveFootprint = await runPreflightInspection({
+      contractAddress: DEFAULT_ESCROW_CONTRACT_ID,
+      functionName: 'approve_milestone',
+      args: [
+        nativeToScVal(BigInt(onChainId), { type: 'u64' }),
+        nativeToScVal(Number(activeApproveModal.milestone_index), { type: 'u32' }),
+        xdr.ScVal.scvVoid(),
+      ],
+      description: `Approve milestone #${activeApproveModal.milestone_index + 1}`,
+    });
+    if (!approveFootprint) return;
+
     setTxState({
       isOpen: true,
       stage: 'preparing',
@@ -700,6 +747,18 @@ export default function ProjectDetailsPage() {
     }
 
     const onChainId = project?.project_id_onchain ?? 1;
+
+    const autoReleaseFootprint = await runPreflightInspection({
+      contractAddress: DEFAULT_ESCROW_CONTRACT_ID,
+      functionName: 'auto_release_milestone',
+      args: [
+        nativeToScVal(BigInt(onChainId), { type: 'u64' }),
+        nativeToScVal(milestone.milestone_index, { type: 'u32' }),
+        xdr.ScVal.scvVoid(),
+      ],
+      description: `Auto-release milestone #${milestone.milestone_index + 1}`,
+    });
+    if (!autoReleaseFootprint) return;
 
     setTxState({
       isOpen: true,
@@ -754,6 +813,14 @@ export default function ProjectDetailsPage() {
     }
 
     const onChainId = project.project_id_onchain ?? 1;
+
+    const disputeFootprint = await runPreflightInspection({
+      contractAddress: DEFAULT_ESCROW_CONTRACT_ID,
+      functionName: 'raise_dispute',
+      args: [Address.fromString(address).toScVal(), nativeToScVal(BigInt(onChainId), { type: 'u64' })],
+      description: 'Raise a dispute and freeze escrowed funds',
+    });
+    if (!disputeFootprint) return;
 
     setTxState({
       isOpen: true,
@@ -815,6 +882,19 @@ export default function ProjectDetailsPage() {
     }
 
     const onChainId = project.project_id_onchain ?? 1;
+
+    const resolveFootprint = await runPreflightInspection({
+      contractAddress: DEFAULT_ESCROW_CONTRACT_ID,
+      functionName: 'resolve_dispute',
+      args: [
+        nativeToScVal(BigInt(onChainId), { type: 'u64' }),
+        nativeToScVal(parseUnitsToStroops(String(cAmt)), { type: 'i128' }),
+        nativeToScVal(parseUnitsToStroops(String(fAmt)), { type: 'i128' }),
+        xdr.ScVal.scvVoid(),
+      ],
+      description: `Resolve dispute (${cAmt} to client / ${fAmt} to freelancer)`,
+    });
+    if (!resolveFootprint) return;
 
     setTxState({
       isOpen: true,
@@ -2097,8 +2177,9 @@ export default function ProjectDetailsPage() {
       />
 
       <SorobanResourceInspectorModal
-        transaction={resourceInspectorTx}
-        onClose={() => setResourceInspectorTx(null)}
+        transaction={inspectorTransaction}
+        onClose={handleInspectorClose}
+        onProceed={handleInspectorProceed}
       />
 
       <TransactionSpeedUpModal

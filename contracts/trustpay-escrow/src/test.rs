@@ -2733,3 +2733,109 @@ fn test_arbiter_fee_above_cap_fails() {
     );
     escrow_client.set_arbiter_fee_bps(&p_id, &501);
 }
+
+// ---------------------------------------------------------------------------
+// Recurring retainer escrow
+// ---------------------------------------------------------------------------
+
+const EPOCH: u64 = 7 * 24 * 60 * 60;
+
+fn retainer_setup(
+    env: &Env,
+    rate: i128,
+    epochs: u32,
+) -> (TrustPayEscrowClient<'_>, Address, Address, Address, token::Client<'_>, u64) {
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000_000);
+    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let escrow = TrustPayEscrowClient::new(env, &contract_id);
+    let client_addr = Address::generate(env);
+    let freelancer_addr = Address::generate(env);
+    let arbiter_addr = Address::generate(env);
+    let token_admin = Address::generate(env);
+    let token_contract = env.register_stellar_asset_contract(token_admin);
+    token::StellarAssetClient::new(env, &token_contract).mint(&client_addr, &100_000);
+    let id = escrow.create_retainer(
+        &client_addr,
+        &freelancer_addr,
+        &arbiter_addr,
+        &token_contract,
+        &rate,
+        &EPOCH,
+        &epochs,
+    );
+    (
+        escrow,
+        client_addr,
+        freelancer_addr,
+        arbiter_addr,
+        token::Client::new(env, &token_contract),
+        id,
+    )
+}
+
+#[test]
+fn test_retainer_claims_elapsed_epochs_only() {
+    let env = Env::default();
+    let (escrow, client_addr, freelancer_addr, _arbiter, token, id) = retainer_setup(&env, 100, 4);
+
+    // Rate * initial epochs is locked up front.
+    assert_eq!(token.balance(&client_addr), 100_000 - 400);
+    assert_eq!(escrow.get_project(&id).remaining_amount, 400);
+
+    env.ledger().set_timestamp(1_000_000 + 2 * EPOCH + 5);
+    assert_eq!(escrow.claim_retainer_epoch(&id), 200);
+    assert_eq!(token.balance(&freelancer_addr), 200);
+
+    // Past the funded window the claim is capped at the funded epochs.
+    env.ledger().set_timestamp(1_000_000 + 10 * EPOCH);
+    assert_eq!(escrow.claim_retainer_epoch(&id), 200);
+    assert_eq!(token.balance(&freelancer_addr), 400);
+    assert_eq!(escrow.get_project(&id).remaining_amount, 0);
+}
+
+#[test]
+fn test_retainer_top_up_extends_claimable_epochs() {
+    let env = Env::default();
+    let (escrow, client_addr, freelancer_addr, _arbiter, token, id) = retainer_setup(&env, 100, 1);
+
+    escrow.fund_retainer_epochs(&id, &2);
+    assert_eq!(token.balance(&client_addr), 100_000 - 300);
+    assert_eq!(escrow.get_retainer(&id).unwrap().funded_epochs, 3);
+
+    env.ledger().set_timestamp(1_000_000 + 3 * EPOCH);
+    assert_eq!(escrow.claim_retainer_epoch(&id), 300);
+    assert_eq!(token.balance(&freelancer_addr), 300);
+}
+
+#[test]
+#[should_panic(expected = "Project is not active")]
+fn test_retainer_claim_frozen_while_disputed() {
+    let env = Env::default();
+    let (escrow, client_addr, _freelancer, _arbiter, _token, id) = retainer_setup(&env, 100, 4);
+
+    env.ledger().set_timestamp(1_000_000 + EPOCH);
+    escrow.raise_dispute(&client_addr, &id);
+    escrow.claim_retainer_epoch(&id);
+}
+
+#[test]
+fn test_retainer_terminate_mid_epoch_settles_without_dust() {
+    let env = Env::default();
+    let (escrow, client_addr, freelancer_addr, _arbiter, token, id) = retainer_setup(&env, 100, 4);
+
+    // One epoch claimed, then terminate half way through the second epoch.
+    env.ledger().set_timestamp(1_000_000 + EPOCH);
+    assert_eq!(escrow.claim_retainer_epoch(&id), 100);
+    env.ledger().set_timestamp(1_000_000 + EPOCH + EPOCH / 2);
+    let (to_freelancer, to_client) = escrow.terminate_retainer(&id);
+
+    assert_eq!(to_freelancer, 50);
+    assert_eq!(to_client, 250);
+    assert_eq!(token.balance(&freelancer_addr), 150);
+    assert_eq!(token.balance(&client_addr), 100_000 - 150);
+    assert_eq!(token.balance(&escrow.address), 0);
+    let project = escrow.get_project(&id);
+    assert_eq!(project.remaining_amount, 0);
+    assert!(project.state == ProjectState::Completed);
+}

@@ -3,7 +3,9 @@ use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, token, Address, Env, String, Vec,
 };
 
+pub mod retainer;
 pub mod staking;
+pub use retainer::RetainerSchedule;
 pub use staking::{ArbiterBond, ArbiterStakingConfig, UNBONDING_COOLDOWN_SECS};
 
 #[cfg(test)]
@@ -88,6 +90,7 @@ pub enum DataKey {
     ArbiterBond(Address),
     DisputeVoters(u64),
     ArbiterFeeBps(u64),
+    Retainer(u64),
 }
 
 #[contract]
@@ -1142,6 +1145,48 @@ impl TrustPayEscrow {
             (symbol_short!("milestone"), symbol_short!("auto_rel")),
             (project_id, milestone_index, milestone.amount),
         );
+    }
+
+    /// Creates a recurring retainer and locks `rate_per_epoch * initial_epochs` up front.
+    pub fn create_retainer(
+        env: Env,
+        client: Address,
+        freelancer: Address,
+        arbiter: Address,
+        token: Address,
+        rate_per_epoch: i128,
+        epoch_duration_secs: u64,
+        initial_epochs: u32,
+    ) -> u64 {
+        retainer::create_retainer(
+            &env,
+            client,
+            freelancer,
+            arbiter,
+            token,
+            rate_per_epoch,
+            epoch_duration_secs,
+            initial_epochs,
+        )
+    }
+
+    /// Client tops up additional future epochs on an active retainer.
+    pub fn fund_retainer_epochs(env: Env, project_id: u64, additional_epochs: u32) {
+        retainer::fund_retainer_epochs(&env, project_id, additional_epochs)
+    }
+
+    /// Freelancer claims all elapsed, funded, unclaimed epochs. Frozen while disputed.
+    pub fn claim_retainer_epoch(env: Env, project_id: u64) -> i128 {
+        retainer::claim_retainer_epoch(&env, project_id)
+    }
+
+    /// Client ends the retainer: earned pro-rata goes to the freelancer, the rest is refunded.
+    pub fn terminate_retainer(env: Env, project_id: u64) -> (i128, i128) {
+        retainer::terminate_retainer(&env, project_id)
+    }
+
+    pub fn get_retainer(env: Env, project_id: u64) -> Option<RetainerSchedule> {
+        retainer::get_retainer(&env, project_id)
     }
 
     pub fn raise_dispute(env: Env, caller: Address, project_id: u64) {
