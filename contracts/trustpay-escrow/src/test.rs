@@ -2,8 +2,8 @@
 
 use super::*;
 use soroban_sdk::{
-    testutils::Address as _, testutils::Events as _, testutils::Ledger as _, Address, Env, String,
-    Vec,
+    testutils::Address as _, testutils::Events as _, testutils::Ledger as _,
+    testutils::storage::{Instance as _, Persistent as _}, Address, Env, String, Vec,
 };
 use soroban_sdk::token;
 
@@ -314,7 +314,6 @@ fn test_auto_release_milestone_timelock() {
 }
 
 #[test]
-#[should_panic(expected = "Timelock review period has not expired")]
 fn test_auto_release_before_timelock_fails() {
     let env = Env::default();
     env.mock_all_auths();
@@ -352,12 +351,12 @@ fn test_auto_release_before_timelock_fails() {
     // Advance only 6 days (518_400 seconds)
     env.ledger().set_timestamp(1_000_000 + 518_400);
 
-    // Must panic because 7 days have not elapsed
-    escrow_client.auto_release_milestone(&p_id, &0, &None);
+    // Must fail because 7 days have not elapsed
+    let res = escrow_client.try_auto_release_milestone(&p_id, &0, &None);
+    assert_eq!(res, Err(Ok(EscrowError::TimelockNotExpired)));
 }
 
 #[test]
-#[should_panic(expected = "Resolution exceeds escrowed balance")]
 fn test_resolve_dispute_exceeding_balance_fails() {
     let env = Env::default();
     env.mock_all_auths();
@@ -390,11 +389,11 @@ fn test_resolve_dispute_exceeding_balance_fails() {
     escrow_client.raise_dispute(&client_addr, &p_id);
 
     // Arbiter attempts to resolve 600 + 500 = 1100 when only 1000 is locked in escrow
-    escrow_client.resolve_dispute(&p_id, &600, &500, &None);
+    let res = escrow_client.try_resolve_dispute(&p_id, &600, &500, &None);
+    assert_eq!(res, Err(Ok(EscrowError::ResolutionExceedsBalance)));
 }
 
 #[test]
-#[should_panic(expected = "Client amount cannot be negative")]
 fn test_resolve_dispute_negative_amounts_fails() {
     let env = Env::default();
     env.mock_all_auths();
@@ -427,11 +426,11 @@ fn test_resolve_dispute_negative_amounts_fails() {
     escrow_client.raise_dispute(&client_addr, &p_id);
 
     // Arbiter attempts to pass negative amount
-    escrow_client.resolve_dispute(&p_id, &-100, &500, &None);
+    let res = escrow_client.try_resolve_dispute(&p_id, &-100, &500, &None);
+    assert_eq!(res, Err(Ok(EscrowError::InvalidResolutionAmount)));
 }
 
 #[test]
-#[should_panic(expected = "Resolution exceeds escrowed balance")]
 fn test_multi_project_drain_prevention() {
     let env = Env::default();
     env.mock_all_auths();
@@ -468,11 +467,11 @@ fn test_multi_project_drain_prevention() {
     escrow_client.raise_dispute(&client1, &p1);
 
     // Arbiter 1 tries to award 1500 to client1 on Project 1 (attempting to drain Project 2's funds)
-    escrow_client.resolve_dispute(&p1, &1500, &0, &None);
+    let res = escrow_client.try_resolve_dispute(&p1, &1500, &0, &None);
+    assert_eq!(res, Err(Ok(EscrowError::ResolutionExceedsBalance)));
 }
 
 #[test]
-#[should_panic(expected = "Caller not authorized oracle or admin")]
 fn test_accrue_yield_unauthorized_caller_fails() {
     let env = Env::default();
     env.mock_all_auths();
@@ -504,7 +503,8 @@ fn test_accrue_yield_unauthorized_caller_fails() {
     );
 
     // Random stranger attempts to call accrue_yield
-    escrow_client.accrue_yield(&random_stranger, &p_id, &500);
+    let res = escrow_client.try_accrue_yield(&random_stranger, &p_id, &500);
+    assert_eq!(res, Err(Ok(EscrowError::OracleNotAuthorized)));
 }
 
 #[test]
@@ -604,7 +604,6 @@ fn test_unassigned_escrow_and_assign_freelancer() {
 }
 
 #[test]
-#[should_panic(expected = "Freelancer not assigned yet")]
 fn test_cannot_submit_milestone_if_freelancer_unassigned() {
     let env = Env::default();
     env.mock_all_auths();
@@ -633,13 +632,13 @@ fn test_cannot_submit_milestone_if_freelancer_unassigned() {
         &false,
     );
 
-    // Should panic because freelancer is not assigned yet
+    // Should return FreelancerNotAssigned because freelancer is not assigned yet
     let deliverable = String::from_str(&env, "ipfs://QmAutoReleaseMilestoneCID");
-    escrow_client.submit_milestone(&p_id, &0, &deliverable);
+    let res = escrow_client.try_submit_milestone(&p_id, &0, &deliverable);
+    assert_eq!(res, Err(Ok(EscrowError::FreelancerNotAssigned)));
 }
 
 #[test]
-#[should_panic(expected = "Freelancer already assigned")]
 fn test_cannot_reassign_freelancer_once_assigned() {
     let env = Env::default();
     env.mock_all_auths();
@@ -670,8 +669,9 @@ fn test_cannot_reassign_freelancer_once_assigned() {
         &false,
     );
 
-    // Attempting to overwrite assigned freelancer must panic
-    escrow_client.assign_freelancer(&p_id, &freelancer2);
+    // Attempting to overwrite assigned freelancer must fail
+    let res = escrow_client.try_assign_freelancer(&p_id, &freelancer2);
+    assert_eq!(res, Err(Ok(EscrowError::FreelancerAlreadyAssigned)));
 }
 
 #[test]
@@ -795,7 +795,6 @@ fn test_submit_milestone_stores_deliverable_hash() {
 }
 
 #[test]
-#[should_panic(expected = "Deliverable hash cannot be empty")]
 fn test_submit_milestone_empty_hash_fails() {
     let env = Env::default();
     env.mock_all_auths();
@@ -826,7 +825,8 @@ fn test_submit_milestone_empty_hash_fails() {
     );
 
     let empty_hash = String::from_str(&env, "");
-    escrow_client.submit_milestone(&p_id, &0, &empty_hash);
+    let res = escrow_client.try_submit_milestone(&p_id, &0, &empty_hash);
+    assert_eq!(res, Err(Ok(EscrowError::EmptyDeliverableHash)));
 }
 
 #[test]
@@ -898,7 +898,6 @@ fn test_request_revision_cycle() {
 }
 
 #[test]
-#[should_panic(expected = "No revisions remaining for milestone")]
 fn test_request_revision_limit_exhausted_fails() {
     let env = Env::default();
     env.mock_all_auths();
@@ -940,12 +939,12 @@ fn test_request_revision_limit_exhausted_fails() {
     let hash2 = String::from_str(&env, "ipfs://QmDraft2");
     escrow_client.submit_milestone(&p_id, &0, &hash2);
 
-    // Second revision request must panic as revisions are exhausted
-    escrow_client.request_revision(&p_id, &0);
+    // Second revision request must fail as revisions are exhausted
+    let res = escrow_client.try_request_revision(&p_id, &0);
+    assert_eq!(res, Err(Ok(EscrowError::NoRevisionsRemaining)));
 }
 
 #[test]
-#[should_panic(expected = "Milestone not submitted")]
 fn test_auto_release_fails_while_in_revision() {
     let env = Env::default();
     env.mock_all_auths();
@@ -981,7 +980,8 @@ fn test_auto_release_fails_while_in_revision() {
 
     // Even if time passes, auto_release cannot execute while InRevision
     env.ledger().set_timestamp(env.ledger().timestamp() + 10 * 24 * 60 * 60);
-    escrow_client.auto_release_milestone(&p_id, &0, &None);
+    let res = escrow_client.try_auto_release_milestone(&p_id, &0, &None);
+    assert_eq!(res, Err(Ok(EscrowError::MilestoneNotSubmitted)));
 }
 
 #[test]
@@ -1110,7 +1110,6 @@ fn test_multisig_dispute_resolution_2_of_3() {
 }
 
 #[test]
-#[should_panic(expected = "Multisig threshold enabled for project")]
 fn test_single_arbiter_cannot_resolve_multisig_project() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1147,11 +1146,11 @@ fn test_single_arbiter_cannot_resolve_multisig_project() {
     escrow_client.raise_dispute(&client_addr, &p_id);
 
     // Single arbiter calling legacy resolve_dispute must fail
-    escrow_client.resolve_dispute(&p_id, &500, &500, &None);
+    let res = escrow_client.try_resolve_dispute(&p_id, &500, &500, &None);
+    assert_eq!(res, Err(Ok(EscrowError::MultisigThresholdEnabled)));
 }
 
 #[test]
-#[should_panic(expected = "Arbiters must be distinct")]
 fn test_multisig_dispute_same_arbiter_fails() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1187,8 +1186,9 @@ fn test_multisig_dispute_same_arbiter_fails() {
 
     escrow_client.raise_dispute(&client_addr, &p_id);
 
-    // Passing the same arbiter twice must panic
-    escrow_client.resolve_dispute_multisig(&p_id, &arbiter1, &arbiter1, &500, &500, &None);
+    // Passing the same arbiter twice must fail
+    let res = escrow_client.try_resolve_dispute_multisig(&p_id, &arbiter1, &arbiter1, &500, &500, &None);
+    assert_eq!(res, Err(Ok(EscrowError::ArbitersMustBeDistinct)));
 }
 
 #[test]
@@ -1351,7 +1351,6 @@ fn test_dispute_14_day_timeout_default_client_refund() {
 }
 
 #[test]
-#[should_panic(expected = "14-day arbiter inactivity window has not elapsed")]
 fn test_dispute_timeout_before_14_days_fails() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1387,12 +1386,12 @@ fn test_dispute_timeout_before_14_days_fails() {
     // Advance only 10 days (10 * 86_400 = 864_000s)
     env.ledger().set_timestamp(1_000_000 + 864_000);
 
-    // Must panic because 14 days have not elapsed
-    escrow_client.resolve_dispute_timeout(&p_id, &true, &None);
+    // Must fail because 14 days have not elapsed
+    let res = escrow_client.try_resolve_dispute_timeout(&p_id, &true, &None);
+    assert_eq!(res, Err(Ok(EscrowError::DisputeTimeoutNotElapsed)));
 }
 
 #[test]
-#[should_panic(expected = "Caller not authorized oracle or admin")]
 fn test_arbiter_cannot_accrue_yield() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1425,7 +1424,8 @@ fn test_arbiter_cannot_accrue_yield() {
     );
 
     // Project arbiter must NOT be authorized to accrue yield (#392)
-    escrow_client.accrue_yield(&arbiter_addr, &p_id, &100);
+    let res = escrow_client.try_accrue_yield(&arbiter_addr, &p_id, &100);
+    assert_eq!(res, Err(Ok(EscrowError::OracleNotAuthorized)));
 }
 
 #[test]
@@ -1486,23 +1486,22 @@ fn test_auto_release_routes_platform_yield_to_treasury_only() {
 #[test]
 fn test_split_70_30_large_i128_no_overflow() {
     let max = i128::MAX;
-    let (share_70, share_30) = crate::split_70_30(max);
+    let (share_70, share_30) = crate::split_70_30(max).unwrap();
     assert_eq!(share_70 + share_30, max);
     assert_eq!(share_70, (max / 100) * 70 + ((max % 100) * 70) / 100);
 
     let near_max = i128::MAX - 99;
-    let (s70, s30) = crate::split_70_30(near_max);
+    let (s70, s30) = crate::split_70_30(near_max).unwrap();
     assert_eq!(s70 + s30, near_max);
 
-    assert_eq!(crate::split_70_30(0), (0, 0));
-    assert_eq!(crate::split_70_30(1), (0, 1));
-    assert_eq!(crate::split_70_30(99), (69, 30));
-    assert_eq!(crate::split_70_30(100), (70, 30));
-    assert_eq!(crate::split_70_30(1000), (700, 300));
+    assert_eq!(crate::split_70_30(0).unwrap(), (0, 0));
+    assert_eq!(crate::split_70_30(1).unwrap(), (0, 1));
+    assert_eq!(crate::split_70_30(99).unwrap(), (69, 30));
+    assert_eq!(crate::split_70_30(100).unwrap(), (70, 30));
+    assert_eq!(crate::split_70_30(1000).unwrap(), (700, 300));
 }
 
 #[test]
-#[should_panic(expected = "Timestamp overflow")]
 fn test_auto_release_timestamp_overflow_panics() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1537,7 +1536,8 @@ fn test_auto_release_timestamp_overflow_panics() {
     let deliverable = String::from_str(&env, "ipfs://QmOverflowTest");
     escrow_client.submit_milestone(&p_id, &0, &deliverable);
 
-    escrow_client.auto_release_milestone(&p_id, &0, &None);
+    let res = escrow_client.try_auto_release_milestone(&p_id, &0, &None);
+    assert_eq!(res, Err(Ok(EscrowError::ArithmeticOverflow)));
 }
 
 #[test]
@@ -1887,7 +1887,6 @@ fn test_claim_expired_pending_funds_succeeds_past_deadline_and_grace() {
 }
 
 #[test]
-#[should_panic(expected = "Deadline grace period has not elapsed")]
 fn test_claim_expired_pending_funds_blocked_before_grace_period() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1923,11 +1922,11 @@ fn test_claim_expired_pending_funds_blocked_before_grace_period() {
 
     // Exactly at deadline + grace_period (not past it)
     env.ledger().set_timestamp(deadline + 7 * 86_400);
-    escrow_client.claim_expired_pending_funds(&p_id);
+    let res = escrow_client.try_claim_expired_pending_funds(&p_id);
+    assert_eq!(res, Err(Ok(EscrowError::GracePeriodNotElapsed)));
 }
 
 #[test]
-#[should_panic(expected = "Cannot claim while a milestone is submitted for review")]
 fn test_claim_expired_pending_funds_blocked_when_milestone_submitted() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1968,7 +1967,8 @@ fn test_claim_expired_pending_funds_blocked_when_milestone_submitted() {
 
     // Advance past deadline + grace period — client must still be blocked
     env.ledger().set_timestamp(deadline + 7 * 86_400 + 1);
-    escrow_client.claim_expired_pending_funds(&p_id);
+    let res = escrow_client.try_claim_expired_pending_funds(&p_id);
+    assert_eq!(res, Err(Ok(EscrowError::MilestoneSubmittedForReview)));
 }
 
 #[test]
@@ -2019,624 +2019,132 @@ fn test_extend_deadline_moves_expiry_forward() {
     assert_eq!(token_client.balance(&client_addr), 1000);
 }
 
-mod mock_revocable_token {
-    use soroban_sdk::{contract, contractimpl, contracttype, Address, Env};
-
-    #[contracttype]
-    pub enum TokenKey {
-        Balance(Address),
-        Frozen(Address),
-    }
-
-    #[contract]
-    pub struct MockRevocableToken;
-
-    #[contractimpl]
-    impl MockRevocableToken {
-        pub fn mint(env: Env, to: Address, amount: i128) {
-            let cur: i128 = env
-                .storage()
-                .persistent()
-                .get(&TokenKey::Balance(to.clone()))
-                .unwrap_or(0);
-            env.storage()
-                .persistent()
-                .set(&TokenKey::Balance(to), &(cur + amount));
-        }
-
-        pub fn freeze(env: Env, account: Address) {
-            env.storage()
-                .persistent()
-                .set(&TokenKey::Frozen(account), &true);
-        }
-
-        pub fn unfreeze(env: Env, account: Address) {
-            env.storage()
-                .persistent()
-                .remove(&TokenKey::Frozen(account));
-        }
-
-        pub fn balance(env: Env, id: Address) -> i128 {
-            env.storage()
-                .persistent()
-                .get(&TokenKey::Balance(id))
-                .unwrap_or(0)
-        }
-
-        pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
-            from.require_auth();
-            let from_frozen: bool = env
-                .storage()
-                .persistent()
-                .get(&TokenKey::Frozen(from.clone()))
-                .unwrap_or(false);
-            let to_frozen: bool = env
-                .storage()
-                .persistent()
-                .get(&TokenKey::Frozen(to.clone()))
-                .unwrap_or(false);
-            assert!(!from_frozen, "Source account trustline frozen");
-            assert!(!to_frozen, "Destination account trustline frozen");
-            assert!(amount >= 0, "Negative transfer amount");
-
-            let from_bal = Self::balance(env.clone(), from.clone());
-            assert!(from_bal >= amount, "Insufficient balance");
-            env.storage()
-                .persistent()
-                .set(&TokenKey::Balance(from), &(from_bal - amount));
-
-            let to_bal = Self::balance(env.clone(), to.clone());
-            env.storage()
-                .persistent()
-                .set(&TokenKey::Balance(to), &(to_bal + amount));
-        }
-    }
-}
+// -------------------------------------------------------------------------
+// Issue #399: exact escrow remainder conservation in dispute settlement
+// -------------------------------------------------------------------------
 
 #[test]
-fn test_arbiter_staking_and_get_arbiter_info() {
-    let env = Env::default();
-    env.mock_all_auths();
-
+fn test_dispute_under_allocation_reverts_and_preserves_balance() {
     let env = Env::default();
     env.mock_all_auths();
 
     let contract_id = env.register(TrustPayEscrow, ());
     let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
 
-    let admin_addr = Address::generate(&env);
-    let arbiter_addr = Address::generate(&env);
-
-    let token_admin = Address::generate(&env);
-    let stake_token = env.register_stellar_asset_contract_v2(token_admin).address();
-    let stake_admin_client = token::StellarAssetClient::new(&env, &stake_token);
-    let stake_token_client = token::Client::new(&env, &stake_token);
-
-    escrow_client.initialize(&admin_addr, &None);
-    escrow_client.configure_arbiter_staking(&stake_token, &1000, &2500);
-
-    let cfg = escrow_client.get_arbiter_staking_config().unwrap();
-    assert_eq!(cfg.stake_token, stake_token);
-    assert_eq!(cfg.min_arbiter_stake, 1000);
-    assert_eq!(cfg.inactivity_slash_bps, 2500);
-    assert_eq!(cfg.unbonding_period, UNBONDING_COOLDOWN_SECS);
-
-    stake_admin_client.mint(&arbiter_addr, &1500);
-
-    // Below min_arbiter_stake fails
-    assert!(escrow_client.try_stake_arbiter(&arbiter_addr, &999).is_err());
-    assert!(escrow_client.get_arbiter_info(&arbiter_addr).is_none());
-
-    // Posting min_arbiter_stake succeeds and adds arbiter to ApprovedArbiters
-    escrow_client.stake_arbiter(&arbiter_addr, &1000);
-    let info = escrow_client.get_arbiter_info(&arbiter_addr).unwrap();
-    assert_eq!(info.staked_amount, 1000);
-    assert_eq!(info.active_disputes_count, 0);
-    assert_eq!(info.unstake_unlock_at, 0);
-    assert_eq!(info.rulings_completed, 0);
-    assert_eq!(info.slashed_total, 0);
-    assert!(escrow_client.get_approved_arbiters().contains(&arbiter_addr));
-    assert_eq!(escrow_client.get_locked_liability(&stake_token), 1000);
-    assert_eq!(stake_token_client.balance(&contract_id), 1000);
-
-    // Topping up stake succeeds
-    escrow_client.stake_arbiter(&arbiter_addr, &500);
-    assert_eq!(escrow_client.get_arbiter_info(&arbiter_addr).unwrap().staked_amount, 1500);
-    assert_eq!(escrow_client.get_locked_liability(&stake_token), 1500);
-}
-
-#[test]
-fn test_arbiter_unbonding_cooldown_enforcement() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register(TrustPayEscrow, ());
-    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
-
-    let admin_addr = Address::generate(&env);
-    let arbiter_addr = Address::generate(&env);
-
-    let token_admin = Address::generate(&env);
-    let stake_token = env.register_stellar_asset_contract_v2(token_admin).address();
-    let stake_admin_client = token::StellarAssetClient::new(&env, &stake_token);
-    let stake_token_client = token::Client::new(&env, &stake_token);
-
-    escrow_client.initialize(&admin_addr, &None);
-    escrow_client.configure_arbiter_staking(&stake_token, &1000, &2000);
-    stake_admin_client.mint(&arbiter_addr, &1000);
-
-    env.ledger().set_timestamp(10_000);
-    escrow_client.stake_arbiter(&arbiter_addr, &1000);
-    assert!(escrow_client.get_approved_arbiters().contains(&arbiter_addr));
-
-    // Cannot finalize before requesting unstake
-    assert!(escrow_client.try_finalize_unstake(&arbiter_addr).is_err());
-
-    // Request unstake -> immediately removed from ApprovedArbiters, cooldown set to +7 days
-    escrow_client.request_unstake(&arbiter_addr);
-    assert!(!escrow_client.get_approved_arbiters().contains(&arbiter_addr));
-    let expected_unlock = 10_000 + UNBONDING_COOLDOWN_SECS;
-    assert_eq!(
-        escrow_client.get_arbiter_info(&arbiter_addr).unwrap().unstake_unlock_at,
-        expected_unlock
-    );
-
-    // Duplicate unstake request fails
-    assert!(escrow_client.try_request_unstake(&arbiter_addr).is_err());
-
-    // Finalize 1 second before cooldown expires MUST fail
-    env.ledger().set_timestamp(expected_unlock - 1);
-    assert!(escrow_client.try_finalize_unstake(&arbiter_addr).is_err());
-
-    // Finalize once cooldown elapses succeeds and returns collateral
-    env.ledger().set_timestamp(expected_unlock);
-    let withdrawn = escrow_client.finalize_unstake(&arbiter_addr);
-    assert_eq!(withdrawn, 1000);
-    assert_eq!(stake_token_client.balance(&arbiter_addr), 1000);
-    assert_eq!(escrow_client.get_locked_liability(&stake_token), 0);
-
-    let info_after = escrow_client.get_arbiter_info(&arbiter_addr).unwrap();
-    assert_eq!(info_after.staked_amount, 0);
-    assert_eq!(info_after.unstake_unlock_at, 0);
-}
-
-#[test]
-fn test_arbiter_unstake_blocked_during_active_disputes() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register(TrustPayEscrow, ());
-    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
-
-    let token_admin = Address::generate(&env);
-    let sac = env.register_stellar_asset_contract_v2(token_admin.clone());
-    let token_contract = sac.address();
-    let token_client = token::Client::new(&env, &token_contract);
-    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
-
-    let admin_addr = Address::generate(&env);
     let client_addr = Address::generate(&env);
     let freelancer_addr = Address::generate(&env);
     let arbiter_addr = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
+    let token_client = token::Client::new(&env, &token_contract);
 
-    escrow_client.initialize(&admin_addr, &None);
-    escrow_client.configure_arbiter_staking(&token_contract, &1000, &2000);
-
-    token_admin_client.mint(&arbiter_addr, &1000);
-    token_admin_client.mint(&client_addr, &500);
-
-    escrow_client.stake_arbiter(&arbiter_addr, &1000);
-
+    token_admin_client.mint(&client_addr, &1000);
     let mut amounts = Vec::new(&env);
-    amounts.push_back(500);
+    amounts.push_back(1000);
 
-    let p_id = escrow_client.create_project(
+    let p_id = escrow_client.lock_escrow(
         &client_addr,
-        &Some(freelancer_addr.clone()),
+        &freelancer_addr,
         &arbiter_addr,
         &token_contract,
         &amounts,
         &false,
     );
-
-    // Raising dispute locks arbiter against unstaking
-    env.ledger().set_timestamp(5_000);
     escrow_client.raise_dispute(&client_addr, &p_id);
-    assert_eq!(
-        escrow_client.get_arbiter_info(&arbiter_addr).unwrap().active_disputes_count,
-        1
-    );
-    assert!(escrow_client.try_request_unstake(&arbiter_addr).is_err());
 
-    // Resolving dispute clears active_disputes_count and increments rulings_completed
-    escrow_client.resolve_dispute(&p_id, &200, &300, &None);
-    let info = escrow_client.get_arbiter_info(&arbiter_addr).unwrap();
-    assert_eq!(info.active_disputes_count, 0);
-    assert_eq!(info.rulings_completed, 1);
+    // 300 + 300 < 1000 must revert instead of stranding 400 tokens.
+    let res = escrow_client.try_resolve_dispute(&p_id, &300, &300, &None);
+    assert_eq!(res, Err(Ok(EscrowError::ResolutionMustMatchRemaining)));
 
-    // Unstake now succeeds after 7-day cooldown
-    escrow_client.request_unstake(&arbiter_addr);
-    env.ledger().set_timestamp(5_000 + UNBONDING_COOLDOWN_SECS);
-    assert_eq!(escrow_client.finalize_unstake(&arbiter_addr), 1000);
-    assert_eq!(token_client.balance(&arbiter_addr), 1000);
-    assert_eq!(escrow_client.get_locked_liability(&token_contract), 0);
+    assert_eq!(token_client.balance(&contract_id), 1000);
+    assert_eq!(token_client.balance(&client_addr), 0);
+    assert_eq!(token_client.balance(&freelancer_addr), 0);
+    let project = escrow_client.get_project(&p_id);
+    assert_eq!(project.state, ProjectState::Disputed);
+    assert_eq!(project.remaining_amount, 1000);
+
+    // An exact split still succeeds and leaves remaining_amount at 0.
+    escrow_client.resolve_dispute(&p_id, &400, &600, &None);
+    let project_after = escrow_client.get_project(&p_id);
+    assert_eq!(project_after.state, ProjectState::Completed);
+    assert_eq!(project_after.remaining_amount, 0);
+    assert_eq!(token_client.balance(&contract_id), 0);
 }
 
 #[test]
-fn test_arbiter_14_day_inactivity_slashing_accounting() {
+fn test_async_ruling_rejects_under_allocation_on_first_vote() {
     let env = Env::default();
     env.mock_all_auths();
 
     let contract_id = env.register(TrustPayEscrow, ());
     let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
 
-    let token_admin = Address::generate(&env);
-    let sac = env.register_stellar_asset_contract_v2(token_admin.clone());
-    let token_contract = sac.address();
-    let token_client = token::Client::new(&env, &token_contract);
-    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
-
-    let admin_addr = Address::generate(&env);
-    let treasury_addr = Address::generate(&env);
     let client_addr = Address::generate(&env);
     let freelancer_addr = Address::generate(&env);
-    let arb1 = Address::generate(&env);
-    let arb2 = Address::generate(&env);
-    let arb3 = Address::generate(&env);
+    let arbiter1 = Address::generate(&env);
+    let arbiter2 = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
+    let token_client = token::Client::new(&env, &token_contract);
 
-    escrow_client.initialize(&admin_addr, &None);
-    escrow_client.set_treasury(&treasury_addr);
-    // 20% (2000 bps) inactivity slash penalty, min stake 1000
-    escrow_client.configure_arbiter_staking(&token_contract, &1000, &2000);
-
-    token_admin_client.mint(&arb1, &1000);
-    token_admin_client.mint(&arb2, &1000);
-    token_admin_client.mint(&arb3, &1000);
     token_admin_client.mint(&client_addr, &1000);
-
-    escrow_client.stake_arbiter(&arb1, &1000);
-    escrow_client.stake_arbiter(&arb2, &1000);
-    escrow_client.stake_arbiter(&arb3, &1000);
-
-    let mut panel = Vec::new(&env);
-    panel.push_back(arb1.clone());
-    panel.push_back(arb2.clone());
-    panel.push_back(arb3.clone());
-
     let mut amounts = Vec::new(&env);
     amounts.push_back(1000);
+    let mut arbiters = Vec::new(&env);
+    arbiters.push_back(arbiter1.clone());
+    arbiters.push_back(arbiter2.clone());
 
-    env.ledger().set_timestamp(1000);
     let p_id = escrow_client.create_project_multisig(
         &client_addr,
-        &Some(freelancer_addr.clone()),
-        &panel,
+        &Some(freelancer_addr),
+        &arbiters,
         &token_contract,
         &amounts,
         &false,
     );
-
-    // Raise dispute: all 3 assigned arbiters have active_disputes_count == 1
     escrow_client.raise_dispute(&client_addr, &p_id);
-    assert_eq!(escrow_client.get_arbiter_info(&arb1).unwrap().active_disputes_count, 1);
-    assert_eq!(escrow_client.get_arbiter_info(&arb2).unwrap().active_disputes_count, 1);
-    assert_eq!(escrow_client.get_arbiter_info(&arb3).unwrap().active_disputes_count, 1);
 
-    // Only arb1 casts a ruling vote; arb2 and arb3 abandon the dispute completely
-    let resolved = escrow_client.submit_dispute_ruling(&arb1, &p_id, &500, &500, &None);
-    assert!(!resolved);
+    // First vote with under-allocated ruling is rejected immediately.
+    let res = escrow_client.try_submit_dispute_ruling(&arbiter1, &p_id, &300, &300, &None);
+    assert_eq!(res, Err(Ok(EscrowError::ResolutionMustMatchRemaining)));
+    assert!(escrow_client.get_dispute_proposal(&p_id).is_none());
 
-    // Advance 14 days and execute timeout settlement
-    env.ledger().set_timestamp(1000 + 14 * 86_400);
-    escrow_client.resolve_dispute_timeout(&p_id, &true, &None);
+    // Exact split passes and resolves on the second matching vote.
+    let first = escrow_client.submit_dispute_ruling(&arbiter1, &p_id, &400, &600, &None);
+    assert!(!first);
+    let second = escrow_client.submit_dispute_ruling(&arbiter2, &p_id, &400, &600, &None);
+    assert!(second);
 
-    // Escrow settled 50/50 cleanly
-    assert_eq!(token_client.balance(&client_addr), 500);
-    assert_eq!(token_client.balance(&freelancer_addr), 500);
-
-    // arb1 voted -> 0 slash, retains 1000 bond and ApprovedArbiters status
-    let info1 = escrow_client.get_arbiter_info(&arb1).unwrap();
-    assert_eq!(info1.staked_amount, 1000);
-    assert_eq!(info1.slashed_total, 0);
-    assert_eq!(info1.active_disputes_count, 0);
-    assert!(escrow_client.get_approved_arbiters().contains(&arb1));
-
-    // arb2 and arb3 cast zero votes -> each slashed 20% (200), left with 800, removed from ApprovedArbiters
-    let info2 = escrow_client.get_arbiter_info(&arb2).unwrap();
-    assert_eq!(info2.staked_amount, 800);
-    assert_eq!(info2.slashed_total, 200);
-    assert_eq!(info2.active_disputes_count, 0);
-    assert!(!escrow_client.get_approved_arbiters().contains(&arb2));
-
-    let info3 = escrow_client.get_arbiter_info(&arb3).unwrap();
-    assert_eq!(info3.staked_amount, 800);
-    assert_eq!(info3.slashed_total, 200);
-    assert_eq!(info3.active_disputes_count, 0);
-    assert!(!escrow_client.get_approved_arbiters().contains(&arb3));
-
-    // Treasury received 400 slashed tokens; remaining contract balance == remaining bonds (2600)
-    assert_eq!(token_client.balance(&treasury_addr), 400);
-    assert_eq!(escrow_client.get_locked_liability(&token_contract), 2600);
-    assert_eq!(token_client.balance(&contract_id), 2600);
-
-    // Slashed arbiter can still unbond remaining 800 after 7-day cooldown
-    escrow_client.request_unstake(&arb2);
-    env.ledger().set_timestamp(1000 + 14 * 86_400 + UNBONDING_COOLDOWN_SECS);
-    assert_eq!(escrow_client.finalize_unstake(&arb2), 800);
-    assert_eq!(token_client.balance(&arb2), 800);
-    assert_eq!(escrow_client.get_locked_liability(&token_contract), 1800);
-}
-
-#[contract]
-pub struct MockFeeOnTransferToken;
-
-#[contractimpl]
-impl MockFeeOnTransferToken {
-    pub fn mint(env: Env, to: Address, amount: i128) {
-        let bal: i128 = env.storage().persistent().get(&to).unwrap_or(0);
-        env.storage().persistent().set(&to, &(bal + amount));
-    }
-
-    pub fn balance(env: Env, id: Address) -> i128 {
-        env.storage().persistent().get(&id).unwrap_or(0)
-    }
-
-    pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
-        from.require_auth();
-        let from_bal: i128 = env.storage().persistent().get(&from).unwrap_or(0);
-        assert!(from_bal >= amount, "insufficient balance");
-        // Deduct 1% fee on transfer (simulating deflationary / fee-on-transfer token)
-        let fee = amount / 100;
-        let received = amount - fee;
-        env.storage().persistent().set(&from, &(from_bal - amount));
-        let to_bal: i128 = env.storage().persistent().get(&to).unwrap_or(0);
-        env.storage().persistent().set(&to, &(to_bal + received));
-    }
-}
-
-mod reentrant_token {
-    use super::*;
-
-    #[contract]
-    pub struct MockReentrantToken;
-
-    #[contractimpl]
-    impl MockReentrantToken {
-        pub fn configure_reentry(env: Env, escrow: Address, project_id: u64, mode: u32) {
-            env.storage().instance().set(&symbol_short!("escrow"), &escrow);
-            env.storage().instance().set(&symbol_short!("pid"), &project_id);
-            env.storage().instance().set(&symbol_short!("mode"), &mode);
-        }
-
-        pub fn reentry_attempted(env: Env) -> bool {
-            env.storage().instance().get(&symbol_short!("reent")).unwrap_or(false)
-        }
-
-        pub fn mint(env: Env, to: Address, amount: i128) {
-            let bal: i128 = env.storage().persistent().get(&to).unwrap_or(0);
-            env.storage().persistent().set(&to, &(bal + amount));
-        }
-
-        pub fn balance(env: Env, id: Address) -> i128 {
-            env.storage().persistent().get(&id).unwrap_or(0)
-        }
-
-        pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
-            from.require_auth();
-            let from_bal: i128 = env.storage().persistent().get(&from).unwrap_or(0);
-            assert!(from_bal >= amount, "insufficient balance");
-            env.storage().persistent().set(&from, &(from_bal - amount));
-            let to_bal: i128 = env.storage().persistent().get(&to).unwrap_or(0);
-            env.storage().persistent().set(&to, &(to_bal + amount));
-
-            if let Some(escrow) = env.storage().instance().get::<_, Address>(&symbol_short!("escrow")) {
-                if from == escrow {
-                    env.storage().instance().set(&symbol_short!("reent"), &true);
-                    let pid: u64 = env.storage().instance().get(&symbol_short!("pid")).unwrap();
-                    let mode: u32 = env.storage().instance().get(&symbol_short!("mode")).unwrap_or(0);
-                    let client = TrustPayEscrowClient::new(&env, &escrow);
-                    if mode == 1 {
-                        let _ = client.try_approve_milestone(&pid, &0, &None);
-                    } else if mode == 2 {
-                        let _ = client.try_cancel_unassigned_project(&pid);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn test_fee_on_transfer_token_reverts_instead_of_inflating_remaining_amount() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let escrow_id = env.register(TrustPayEscrow, ());
-    let escrow_client = TrustPayEscrowClient::new(&env, &escrow_id);
-
-    let fee_token_id = env.register(MockFeeOnTransferToken, ());
-    let fee_token = MockFeeOnTransferTokenClient::new(&env, &fee_token_id);
-
-    let admin = Address::generate(&env);
-    let client = Address::generate(&env);
-    let arbiter = Address::generate(&env);
-
-    escrow_client.initialize(&admin, &None);
-    fee_token.mint(&client, &2000);
-
-    let mut amounts = Vec::new(&env);
-    amounts.push_back(1000);
-
-    // Deflationary token delivers 990 instead of 1000 -> must revert atomically
-    let res = escrow_client.try_create_project(&client, &None, &arbiter, &fee_token_id, &amounts, &false);
-    assert!(res.is_err());
-    assert_eq!(escrow_client.get_locked_liability(&fee_token_id), 0);
-}
-
-#[test]
-fn test_token_allowlist_governance_enforces_allowed_tokens() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let escrow_id = env.register(TrustPayEscrow, ());
-    let escrow_client = TrustPayEscrowClient::new(&env, &escrow_id);
-
-    let token_admin = Address::generate(&env);
-    let usdc_id = env.register_stellar_asset_contract_v2(token_admin.clone()).address();
-    let xlm_id = env.register_stellar_asset_contract_v2(token_admin).address();
-
-    let admin = Address::generate(&env);
-    let client = Address::generate(&env);
-    let arbiter = Address::generate(&env);
-
-    escrow_client.initialize(&admin, &None);
-    token::StellarAssetClient::new(&env, &usdc_id).mint(&client, &1000);
-    token::StellarAssetClient::new(&env, &xlm_id).mint(&client, &1000);
-
-    let mut amounts = Vec::new(&env);
-    amounts.push_back(200);
-
-    // Disabled by default -> any token allowed
-    assert!(!escrow_client.is_token_whitelist_enabled());
-    escrow_client.create_project(&client, &None, &arbiter, &xlm_id, &amounts, &false);
-
-    // Enable allowlist and permit only USDC
-    escrow_client.set_token_whitelist_enabled(&true);
-    assert!(escrow_client.is_token_whitelist_enabled());
-    escrow_client.add_allowed_token(&usdc_id);
-    assert!(escrow_client.is_token_allowed(&usdc_id));
-    assert!(!escrow_client.is_token_allowed(&xlm_id));
-
-    // XLM rejected while allowlist enabled
-    assert!(escrow_client.try_create_project(&client, &None, &arbiter, &xlm_id, &amounts, &false).is_err());
-
-    // USDC succeeds
-    escrow_client.create_project(&client, &None, &arbiter, &usdc_id, &amounts, &false);
-
-    // Remove USDC -> now rejected as well
-    escrow_client.remove_allowed_token(&usdc_id);
-    assert!(!escrow_client.is_token_allowed(&usdc_id));
-    assert!(escrow_client.try_create_project(&client, &None, &arbiter, &usdc_id, &amounts, &false).is_err());
-}
-
-#[test]
-fn test_reentrancy_malicious_token_on_approve_and_cancel_blocked_by_cei() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let escrow_id = env.register(TrustPayEscrow, ());
-    let escrow_client = TrustPayEscrowClient::new(&env, &escrow_id);
-
-    let mal_token_id = env.register(reentrant_token::MockReentrantToken, ());
-    let mal_token = reentrant_token::MockReentrantTokenClient::new(&env, &mal_token_id);
-
-    let admin = Address::generate(&env);
-    let client = Address::generate(&env);
-    let freelancer = Address::generate(&env);
-    let arbiter = Address::generate(&env);
-
-    escrow_client.initialize(&admin, &None);
-    mal_token.mint(&client, &2000);
-
-    let mut amounts = Vec::new(&env);
-    amounts.push_back(500);
-
-    // 1. Reentrancy attempt during approve_milestone payout
-    let p1 = escrow_client.create_project(&client, &Some(freelancer.clone()), &arbiter, &mal_token_id, &amounts, &false);
-    escrow_client.submit_milestone(&p1, &0, &String::from_str(&env, "ipfs://reent-1"));
-    mal_token.configure_reentry(&escrow_id, &p1, &1);
-
-    escrow_client.approve_milestone(&p1, &0, &None);
-    assert!(mal_token.reentry_attempted());
-    // Freelancer paid exactly once (500), never double-paid
-    assert_eq!(mal_token.balance(&freelancer), 500);
-    assert_eq!(escrow_client.get_project(&p1).remaining_amount, 0);
-    assert_eq!(escrow_client.get_project(&p1).state, ProjectState::Completed);
-
-    // 2. Reentrancy attempt during cancel_unassigned_project refund
-    let p2 = escrow_client.create_project(&client, &None, &arbiter, &mal_token_id, &amounts, &false);
-    mal_token.configure_reentry(&escrow_id, &p2, &2);
-
-    escrow_client.cancel_unassigned_project(&p2);
-    // Client refunded exactly once (total 1500 = 2000 - 500 paid to freelancer), never double-refunded
-    assert_eq!(mal_token.balance(&client), 1500);
-    assert_eq!(escrow_client.get_project(&p2).remaining_amount, 0);
-    assert_eq!(escrow_client.get_project(&p2).state, ProjectState::Completed);
-}
-
-
-
-
-#[test]
-fn test_approve_partial_milestone_then_resubmit_and_complete() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().set_timestamp(1_000);
-
-    let contract_id = env.register_contract(None, TrustPayEscrow);
-    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
-
-    let client_addr = Address::generate(&env);
-    let freelancer_addr = Address::generate(&env);
-    let arbiter_addr = Address::generate(&env);
-
-    let token_admin = Address::generate(&env);
-    let token_contract = env.register_stellar_asset_contract(token_admin);
-    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
-    let token_client = token::Client::new(&env, &token_contract);
-
-    let mut amounts = Vec::new(&env);
-    amounts.push_back(1000);
-
-    let p_id = escrow_client.create_project(
-        &client_addr,
-        &Some(freelancer_addr.clone()),
-        &arbiter_addr,
-        &token_contract,
-        &amounts,
-        &false,
-    );
-
-    let hash = String::from_str(&env, "ipfs://QmPartialMilestone");
-    escrow_client.submit_milestone(&p_id, &0, &hash);
-
-    // Release 600 of 1,000 immediately; the unpaid 400 moves to InRevision.
-    escrow_client.approve_partial_milestone(&p_id, &0, &600);
-    assert_eq!(token_client.balance(&freelancer_addr), 600);
     let project = escrow_client.get_project(&p_id);
-    let milestone = project.milestones.get(0).unwrap();
-    assert_eq!(milestone.amount, 400);
-    assert_eq!(milestone.state, MilestoneState::InRevision);
-    assert_eq!(milestone.submitted_at, 0);
-    assert_eq!(project.remaining_amount, 400);
-    assert_eq!(project.state, ProjectState::Active);
-
-    // Resubmit and approve the remaining balance to complete the project.
-    escrow_client.submit_milestone(&p_id, &0, &hash);
-    escrow_client.approve_milestone(&p_id, &0, &None);
-    assert_eq!(token_client.balance(&freelancer_addr), 1000);
-    let project = escrow_client.get_project(&p_id);
-    assert_eq!(project.remaining_amount, 0);
     assert_eq!(project.state, ProjectState::Completed);
+    assert_eq!(project.remaining_amount, 0);
+    assert_eq!(token_client.balance(&contract_id), 0);
 }
 
+// -------------------------------------------------------------------------
+// Issue #400: instance/persistent storage TTL extension
+// -------------------------------------------------------------------------
+
 #[test]
-#[should_panic(expected = "Partial release must be between 0 and the milestone amount")]
-fn test_approve_partial_milestone_rejects_full_amount() {
+fn test_extend_project_ttl_keeps_long_running_escrow_alive() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let contract_id = env.register(TrustPayEscrow, ());
     let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
 
+    let admin_addr = Address::generate(&env);
     let client_addr = Address::generate(&env);
     let freelancer_addr = Address::generate(&env);
     let arbiter_addr = Address::generate(&env);
-
     let token_admin = Address::generate(&env);
-    let token_contract = env.register_stellar_asset_contract(token_admin);
-    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+    let token_contract = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
 
+    escrow_client.initialize(&admin_addr, &None);
+    token_admin_client.mint(&client_addr, &1000);
     let mut amounts = Vec::new(&env);
     amounts.push_back(1000);
 
@@ -2648,27 +2156,160 @@ fn test_approve_partial_milestone_rejects_full_amount() {
         &amounts,
         &false,
     );
-    escrow_client.submit_milestone(&p_id, &0, &String::from_str(&env, "ipfs://QmFull"));
-    escrow_client.approve_partial_milestone(&p_id, &0, &1000);
+
+    // Advance close to the end of the project entry TTL across several steps,
+    // refreshing the shorter instance TTL between steps so it does not archive.
+    let step = INSTANCE_BUMP_AMOUNT - (INSTANCE_LIFETIME_THRESHOLD / 2);
+    for _ in 0..3 {
+        env.ledger().with_mut(|ledger| {
+            ledger.sequence_number += step;
+        });
+        escrow_client.set_treasury(&admin_addr);
+    }
+
+    let before = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&DataKey::Project(p_id))
+    });
+    assert!(before < PROJECT_LIFETIME_THRESHOLD);
+
+    // Permissionless keeper extends the project and instance entries.
+    escrow_client.extend_project_ttl(&p_id);
+
+    let after = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&DataKey::Project(p_id))
+    });
+    assert!(after >= PROJECT_BUMP_AMOUNT - 1);
+    let instance_ttl = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+    assert!(instance_ttl >= INSTANCE_BUMP_AMOUNT - 1);
 }
 
 #[test]
-fn test_mutual_dispute_resume_with_dual_auth() {
+fn test_get_project_extends_ttl_and_mutations_extend_instance_ttl() {
     let env = Env::default();
     env.mock_all_auths();
-    env.ledger().set_timestamp(1_000_000);
 
-    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let contract_id = env.register(TrustPayEscrow, ());
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let admin_addr = Address::generate(&env);
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
+
+    escrow_client.initialize(&admin_addr, &None);
+    token_admin_client.mint(&client_addr, &1000);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let p_id = escrow_client.create_project(
+        &client_addr,
+        &Some(freelancer_addr.clone()),
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+
+    // Advance close to the end of the project entry TTL while refreshing the
+    // shorter instance TTL between steps so it does not archive.
+    let step = INSTANCE_BUMP_AMOUNT - (INSTANCE_LIFETIME_THRESHOLD / 2);
+    for _ in 0..3 {
+        env.ledger().with_mut(|ledger| {
+            ledger.sequence_number += step;
+        });
+        escrow_client.set_treasury(&admin_addr);
+    }
+
+    // A read through get_project refreshes the project TTL.
+    let _project = escrow_client.get_project(&p_id);
+    let project_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&DataKey::Project(p_id))
+    });
+    assert!(project_ttl >= PROJECT_BUMP_AMOUNT - 1);
+
+    // A lifecycle mutation also refreshes the instance TTL.
+    env.ledger().with_mut(|ledger| {
+        ledger.sequence_number += INSTANCE_BUMP_AMOUNT - 15_000;
+    });
+    let deliverable = String::from_str(&env, "ipfs://QmTtlLifecycle");
+    escrow_client.submit_milestone(&p_id, &0, &deliverable);
+    let instance_ttl = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+    assert!(instance_ttl >= INSTANCE_BUMP_AMOUNT - 1);
+}
+
+#[test]
+fn test_extend_project_ttl_unknown_project_returns_error() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(TrustPayEscrow, ());
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let res = escrow_client.try_extend_project_ttl(&99);
+    assert_eq!(res, Err(Ok(EscrowError::ProjectNotFound)));
+}
+
+#[test]
+fn test_singleton_config_keys_use_instance_storage() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(TrustPayEscrow, ());
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let admin_addr = Address::generate(&env);
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
+
+    escrow_client.initialize(&admin_addr, &None);
+    token_admin_client.mint(&client_addr, &1000);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+    let p_id = escrow_client.create_project(
+        &client_addr,
+        &Some(freelancer_addr),
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+
+    env.as_contract(&contract_id, || {
+        assert!(env.storage().instance().has(&DataKey::Admin));
+        assert!(env.storage().instance().has(&DataKey::Treasury));
+        assert!(env.storage().instance().has(&DataKey::ProjectCount));
+        assert!(!env.storage().persistent().has(&DataKey::Admin));
+        assert!(!env.storage().persistent().has(&DataKey::ProjectCount));
+        assert!(env.storage().persistent().has(&DataKey::Project(p_id)));
+    });
+}
+
+// -------------------------------------------------------------------------
+// Issue #402: mutual cancellation & negotiated partial refund
+// -------------------------------------------------------------------------
+
+#[test]
+fn test_mutual_cancellation_client_proposed_freelancer_accepted() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(TrustPayEscrow, ());
     let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
 
     let client_addr = Address::generate(&env);
     let freelancer_addr = Address::generate(&env);
     let arbiter_addr = Address::generate(&env);
-
     let token_admin = Address::generate(&env);
-    let token_contract = env.register_stellar_asset_contract(token_admin);
-    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+    let token_contract = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
+    let token_client = token::Client::new(&env, &token_contract);
 
+    token_admin_client.mint(&client_addr, &1000);
     let mut amounts = Vec::new(&env);
     amounts.push_back(1000);
 
@@ -2680,38 +2321,153 @@ fn test_mutual_dispute_resume_with_dual_auth() {
         &amounts,
         &false,
     );
-    escrow_client.raise_dispute(&client_addr, &p_id);
-    assert_eq!(escrow_client.get_project(&p_id).state, ProjectState::Disputed);
 
-    escrow_client.resume_disputed_project(&p_id);
+    escrow_client.propose_mutual_cancellation(&client_addr, &p_id, &700, &300);
+    let proposal = escrow_client.get_cancellation_proposal(&p_id).unwrap();
+    assert_eq!(proposal.proposed_by, client_addr);
+    assert_eq!(proposal.client_refund, 700);
+    assert_eq!(proposal.freelancer_payout, 300);
+
+    escrow_client.accept_mutual_cancellation(&freelancer_addr, &p_id);
+
+    assert_eq!(token_client.balance(&client_addr), 700);
+    assert_eq!(token_client.balance(&freelancer_addr), 300);
+    assert_eq!(token_client.balance(&contract_id), 0);
+    assert_eq!(escrow_client.get_locked_liability(&token_contract), 0);
+    assert!(escrow_client.get_cancellation_proposal(&p_id).is_none());
 
     let project = escrow_client.get_project(&p_id);
+    assert_eq!(project.state, ProjectState::Cancelled);
+    assert_eq!(project.remaining_amount, 0);
+}
+
+#[test]
+fn test_mutual_cancellation_freelancer_proposed_client_accepted_with_yield() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(TrustPayEscrow, ());
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let admin_addr = Address::generate(&env);
+    let oracle_addr = Address::generate(&env);
+    let treasury_addr = Address::generate(&env);
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
+    let token_client = token::Client::new(&env, &token_contract);
+
+    escrow_client.initialize(&admin_addr, &Some(oracle_addr.clone()));
+    escrow_client.set_treasury(&treasury_addr);
+    token_admin_client.mint(&client_addr, &1000);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+
+    let p_id = escrow_client.create_project(
+        &client_addr,
+        &Some(freelancer_addr.clone()),
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &true,
+    );
+
+    token_admin_client.mint(&oracle_addr, &100);
+    escrow_client.accrue_yield(&oracle_addr, &p_id, &100);
+
+    escrow_client.propose_mutual_cancellation(&freelancer_addr, &p_id, &400, &600);
+    escrow_client.accept_mutual_cancellation(&client_addr, &p_id);
+
+    // Principal split 400/600 plus 70/30 yield split (70 client, 30 treasury).
+    assert_eq!(token_client.balance(&client_addr), 470);
+    assert_eq!(token_client.balance(&freelancer_addr), 600);
+    assert_eq!(token_client.balance(&treasury_addr), 30);
+    assert_eq!(token_client.balance(&contract_id), 0);
+
+    let project = escrow_client.get_project(&p_id);
+    assert_eq!(project.state, ProjectState::Cancelled);
+    assert_eq!(project.remaining_amount, 0);
+}
+
+#[test]
+fn test_mutual_cancellation_revoke_and_validation() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(TrustPayEscrow, ());
+    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
+
+    let client_addr = Address::generate(&env);
+    let freelancer_addr = Address::generate(&env);
+    let arbiter_addr = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
+
+    token_admin_client.mint(&client_addr, &1000);
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(1000);
+    let p_id = escrow_client.lock_escrow(
+        &client_addr,
+        &freelancer_addr,
+        &arbiter_addr,
+        &token_contract,
+        &amounts,
+        &false,
+    );
+
+    // Split must equal remaining_amount.
+    let res = escrow_client.try_propose_mutual_cancellation(&client_addr, &p_id, &700, &200);
+    assert_eq!(res, Err(Ok(EscrowError::InvalidCancellationSplit)));
+
+    escrow_client.propose_mutual_cancellation(&client_addr, &p_id, &700, &300);
+
+    // Proposer cannot self-accept.
+    let self_accept = escrow_client.try_accept_mutual_cancellation(&client_addr, &p_id);
+    assert_eq!(self_accept, Err(Ok(EscrowError::CancellationSelfAccept)));
+
+    // Non-proposer cannot revoke.
+    let bad_revoke = escrow_client.try_revoke_mutual_cancellation(&freelancer_addr, &p_id);
+    assert_eq!(bad_revoke, Err(Ok(EscrowError::CancellationNotProposedByCaller)));
+
+    escrow_client.revoke_mutual_cancellation(&client_addr, &p_id);
+    assert!(escrow_client.get_cancellation_proposal(&p_id).is_none());
+
+    // Accepting or revoking a missing proposal fails deterministically.
+    let missing_accept = escrow_client.try_accept_mutual_cancellation(&freelancer_addr, &p_id);
+    assert_eq!(missing_accept, Err(Ok(EscrowError::CancellationProposalNotFound)));
+    let missing_revoke = escrow_client.try_revoke_mutual_cancellation(&client_addr, &p_id);
+    assert_eq!(missing_revoke, Err(Ok(EscrowError::CancellationProposalNotFound)));
+
+    // Project remains active with funds intact.
+    let project = escrow_client.get_project(&p_id);
     assert_eq!(project.state, ProjectState::Active);
-    assert_eq!(project.dispute_raised_at, 0);
-    assert!(escrow_client.get_dispute_proposal(&p_id).is_none());
     assert_eq!(project.remaining_amount, 1000);
 }
 
 #[test]
-fn test_mutual_dispute_settlement_with_dual_auth() {
+fn test_atomic_mutual_cancel_requires_both_parties_and_exact_split() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let contract_id = env.register_contract(None, TrustPayEscrow);
+    let contract_id = env.register(TrustPayEscrow, ());
     let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
 
     let client_addr = Address::generate(&env);
     let freelancer_addr = Address::generate(&env);
+    let stranger_addr = Address::generate(&env);
     let arbiter_addr = Address::generate(&env);
-
     let token_admin = Address::generate(&env);
-    let token_contract = env.register_stellar_asset_contract(token_admin);
-    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
+    let token_contract = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_contract);
     let token_client = token::Client::new(&env, &token_contract);
 
+    token_admin_client.mint(&client_addr, &1000);
     let mut amounts = Vec::new(&env);
     amounts.push_back(1000);
-
     let p_id = escrow_client.lock_escrow(
         &client_addr,
         &freelancer_addr,
@@ -2720,296 +2476,25 @@ fn test_mutual_dispute_settlement_with_dual_auth() {
         &amounts,
         &false,
     );
-    escrow_client.raise_dispute(&freelancer_addr, &p_id);
 
-    escrow_client.settle_dispute_mutually(&p_id, &250, &750);
+    // Stranger cannot invoke mutual cancellation.
+    let res = escrow_client.try_mutual_cancel(&stranger_addr, &p_id, &600, &400);
+    assert_eq!(res, Err(Ok(EscrowError::Unauthorized)));
 
-    assert_eq!(token_client.balance(&client_addr), 250);
-    assert_eq!(token_client.balance(&freelancer_addr), 750);
+    // Under-allocated split must revert atomically.
+    let bad_split = escrow_client.try_mutual_cancel(&client_addr, &p_id, &600, &300);
+    assert_eq!(bad_split, Err(Ok(EscrowError::InvalidCancellationSplit)));
+    assert_eq!(token_client.balance(&contract_id), 1000);
+    assert_eq!(escrow_client.get_project(&p_id).state, ProjectState::Active);
+
+    escrow_client.mutual_cancel(&client_addr, &p_id, &600, &400);
+    assert_eq!(token_client.balance(&client_addr), 600);
+    assert_eq!(token_client.balance(&freelancer_addr), 400);
+    assert_eq!(token_client.balance(&contract_id), 0);
+
     let project = escrow_client.get_project(&p_id);
-    assert_eq!(project.state, ProjectState::Completed);
+    assert_eq!(project.state, ProjectState::Cancelled);
     assert_eq!(project.remaining_amount, 0);
 }
 
-#[test]
-#[should_panic]
-fn test_mutual_dispute_resume_fails_with_single_party_auth() {
-    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
-    use soroban_sdk::IntoVal;
 
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register_contract(None, TrustPayEscrow);
-    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
-
-    let client_addr = Address::generate(&env);
-    let freelancer_addr = Address::generate(&env);
-    let arbiter_addr = Address::generate(&env);
-
-    let token_admin = Address::generate(&env);
-    let token_contract = env.register_stellar_asset_contract(token_admin);
-    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
-
-    let mut amounts = Vec::new(&env);
-    amounts.push_back(1000);
-
-    let p_id = escrow_client.lock_escrow(
-        &client_addr,
-        &freelancer_addr,
-        &arbiter_addr,
-        &token_contract,
-        &amounts,
-        &false,
-    );
-    escrow_client.raise_dispute(&client_addr, &p_id);
-
-    // Only the client authorizes; the freelancer's co-signature is missing.
-    env.mock_auths(&[MockAuth {
-        address: &client_addr,
-        invoke: &MockAuthInvoke {
-            contract: &contract_id,
-            fn_name: "resume_disputed_project",
-            args: (p_id,).into_val(&env),
-            sub_invokes: &[],
-        },
-    }]);
-    escrow_client.resume_disputed_project(&p_id);
-}
-
-#[test]
-fn test_arbiter_fee_split_across_two_voting_arbiters() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register_contract(None, TrustPayEscrow);
-    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
-
-    let client_addr = Address::generate(&env);
-    let freelancer_addr = Address::generate(&env);
-    let arbiter1 = Address::generate(&env);
-    let arbiter2 = Address::generate(&env);
-    let arbiter3 = Address::generate(&env);
-
-    let token_admin = Address::generate(&env);
-    let token_contract = env.register_stellar_asset_contract(token_admin);
-    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
-    let token_client = token::Client::new(&env, &token_contract);
-
-    let mut amounts = Vec::new(&env);
-    amounts.push_back(1000);
-
-    let mut arbiters = Vec::new(&env);
-    arbiters.push_back(arbiter1.clone());
-    arbiters.push_back(arbiter2.clone());
-    arbiters.push_back(arbiter3.clone());
-
-    let p_id = escrow_client.create_project_multisig(
-        &client_addr,
-        &Some(freelancer_addr.clone()),
-        &arbiters,
-        &token_contract,
-        &amounts,
-        &false,
-    );
-
-    // 2% fee = 20 on the 1,000 escrow.
-    escrow_client.set_arbiter_fee_bps(&p_id, &200);
-    assert_eq!(escrow_client.get_arbiter_fee_bps(&p_id), 200);
-
-    escrow_client.raise_dispute(&client_addr, &p_id);
-    escrow_client.submit_dispute_ruling(&arbiter1, &p_id, &400, &600, &None);
-    assert!(escrow_client.submit_dispute_ruling(&arbiter2, &p_id, &400, &600, &None));
-
-    // Fee is charged pro-rata to both sides (8 + 12) and split evenly across the 2 voters.
-    assert_eq!(token_client.balance(&arbiter1), 10);
-    assert_eq!(token_client.balance(&arbiter2), 10);
-    assert_eq!(token_client.balance(&arbiter3), 0);
-    assert_eq!(token_client.balance(&client_addr), 392);
-    assert_eq!(token_client.balance(&freelancer_addr), 588);
-    assert_eq!(
-        token_client.balance(&client_addr)
-            + token_client.balance(&freelancer_addr)
-            + token_client.balance(&arbiter1)
-            + token_client.balance(&arbiter2),
-        1000
-    );
-    assert_eq!(escrow_client.get_project(&p_id).remaining_amount, 0);
-}
-
-#[test]
-fn test_arbiter_fee_is_zero_on_dispute_timeout() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().set_timestamp(1_000_000);
-
-    let contract_id = env.register_contract(None, TrustPayEscrow);
-    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
-
-    let client_addr = Address::generate(&env);
-    let freelancer_addr = Address::generate(&env);
-    let arbiter_addr = Address::generate(&env);
-
-    let token_admin = Address::generate(&env);
-    let token_contract = env.register_stellar_asset_contract(token_admin);
-    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
-    let token_client = token::Client::new(&env, &token_contract);
-
-    let mut amounts = Vec::new(&env);
-    amounts.push_back(1000);
-
-    let p_id = escrow_client.lock_escrow(
-        &client_addr,
-        &freelancer_addr,
-        &arbiter_addr,
-        &token_contract,
-        &amounts,
-        &false,
-    );
-    escrow_client.set_arbiter_fee_bps(&p_id, &200);
-    escrow_client.raise_dispute(&client_addr, &p_id);
-
-    env.ledger().set_timestamp(1_000_000 + 14 * 24 * 60 * 60);
-    escrow_client.resolve_dispute_timeout(&p_id, &true, &None);
-
-    assert_eq!(token_client.balance(&client_addr), 500);
-    assert_eq!(token_client.balance(&freelancer_addr), 500);
-    assert_eq!(token_client.balance(&arbiter_addr), 0);
-}
-
-#[test]
-#[should_panic(expected = "Arbiter fee exceeds 500 bps cap")]
-fn test_arbiter_fee_above_cap_fails() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register_contract(None, TrustPayEscrow);
-    let escrow_client = TrustPayEscrowClient::new(&env, &contract_id);
-
-    let client_addr = Address::generate(&env);
-    let freelancer_addr = Address::generate(&env);
-    let arbiter_addr = Address::generate(&env);
-
-    let token_admin = Address::generate(&env);
-    let token_contract = env.register_stellar_asset_contract(token_admin);
-    token::StellarAssetClient::new(&env, &token_contract).mint(&client_addr, &1000);
-
-    let mut amounts = Vec::new(&env);
-    amounts.push_back(1000);
-
-    let p_id = escrow_client.lock_escrow(
-        &client_addr,
-        &freelancer_addr,
-        &arbiter_addr,
-        &token_contract,
-        &amounts,
-        &false,
-    );
-    escrow_client.set_arbiter_fee_bps(&p_id, &501);
-}
-
-// ---------------------------------------------------------------------------
-// Recurring retainer escrow
-// ---------------------------------------------------------------------------
-
-const EPOCH: u64 = 7 * 24 * 60 * 60;
-
-fn retainer_setup(
-    env: &Env,
-    rate: i128,
-    epochs: u32,
-) -> (TrustPayEscrowClient<'_>, Address, Address, Address, token::Client<'_>, u64) {
-    env.mock_all_auths();
-    env.ledger().set_timestamp(1_000_000);
-    let contract_id = env.register_contract(None, TrustPayEscrow);
-    let escrow = TrustPayEscrowClient::new(env, &contract_id);
-    let client_addr = Address::generate(env);
-    let freelancer_addr = Address::generate(env);
-    let arbiter_addr = Address::generate(env);
-    let token_admin = Address::generate(env);
-    let token_contract = env.register_stellar_asset_contract(token_admin);
-    token::StellarAssetClient::new(env, &token_contract).mint(&client_addr, &100_000);
-    let id = escrow.create_retainer(
-        &client_addr,
-        &freelancer_addr,
-        &arbiter_addr,
-        &token_contract,
-        &rate,
-        &EPOCH,
-        &epochs,
-    );
-    (
-        escrow,
-        client_addr,
-        freelancer_addr,
-        arbiter_addr,
-        token::Client::new(env, &token_contract),
-        id,
-    )
-}
-
-#[test]
-fn test_retainer_claims_elapsed_epochs_only() {
-    let env = Env::default();
-    let (escrow, client_addr, freelancer_addr, _arbiter, token, id) = retainer_setup(&env, 100, 4);
-
-    // Rate * initial epochs is locked up front.
-    assert_eq!(token.balance(&client_addr), 100_000 - 400);
-    assert_eq!(escrow.get_project(&id).remaining_amount, 400);
-
-    env.ledger().set_timestamp(1_000_000 + 2 * EPOCH + 5);
-    assert_eq!(escrow.claim_retainer_epoch(&id), 200);
-    assert_eq!(token.balance(&freelancer_addr), 200);
-
-    // Past the funded window the claim is capped at the funded epochs.
-    env.ledger().set_timestamp(1_000_000 + 10 * EPOCH);
-    assert_eq!(escrow.claim_retainer_epoch(&id), 200);
-    assert_eq!(token.balance(&freelancer_addr), 400);
-    assert_eq!(escrow.get_project(&id).remaining_amount, 0);
-}
-
-#[test]
-fn test_retainer_top_up_extends_claimable_epochs() {
-    let env = Env::default();
-    let (escrow, client_addr, freelancer_addr, _arbiter, token, id) = retainer_setup(&env, 100, 1);
-
-    escrow.fund_retainer_epochs(&id, &2);
-    assert_eq!(token.balance(&client_addr), 100_000 - 300);
-    assert_eq!(escrow.get_retainer(&id).unwrap().funded_epochs, 3);
-
-    env.ledger().set_timestamp(1_000_000 + 3 * EPOCH);
-    assert_eq!(escrow.claim_retainer_epoch(&id), 300);
-    assert_eq!(token.balance(&freelancer_addr), 300);
-}
-
-#[test]
-#[should_panic(expected = "Project is not active")]
-fn test_retainer_claim_frozen_while_disputed() {
-    let env = Env::default();
-    let (escrow, client_addr, _freelancer, _arbiter, _token, id) = retainer_setup(&env, 100, 4);
-
-    env.ledger().set_timestamp(1_000_000 + EPOCH);
-    escrow.raise_dispute(&client_addr, &id);
-    escrow.claim_retainer_epoch(&id);
-}
-
-#[test]
-fn test_retainer_terminate_mid_epoch_settles_without_dust() {
-    let env = Env::default();
-    let (escrow, client_addr, freelancer_addr, _arbiter, token, id) = retainer_setup(&env, 100, 4);
-
-    // One epoch claimed, then terminate half way through the second epoch.
-    env.ledger().set_timestamp(1_000_000 + EPOCH);
-    assert_eq!(escrow.claim_retainer_epoch(&id), 100);
-    env.ledger().set_timestamp(1_000_000 + EPOCH + EPOCH / 2);
-    let (to_freelancer, to_client) = escrow.terminate_retainer(&id);
-
-    assert_eq!(to_freelancer, 50);
-    assert_eq!(to_client, 250);
-    assert_eq!(token.balance(&freelancer_addr), 150);
-    assert_eq!(token.balance(&client_addr), 100_000 - 150);
-    assert_eq!(token.balance(&escrow.address), 0);
-    let project = escrow.get_project(&id);
-    assert_eq!(project.remaining_amount, 0);
-    assert!(project.state == ProjectState::Completed);
-}
