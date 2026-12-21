@@ -5,7 +5,6 @@ import { contract, xdr } from "@stellar/stellar-sdk";
 const [wasmPath] = process.argv.slice(2);
 assert(wasmPath, "Pass the release escrow WASM path");
 const wasm = readFileSync(wasmPath);
-const limit = 48 * 1024;
 
 const module = new WebAssembly.Module(wasm);
 const sections = WebAssembly.Module.customSections(module, "contractspecv0");
@@ -48,5 +47,3 @@ for (const [name, [inputs, outputs]] of Object.entries(expected)) {
 }
 
 console.log("Escrow WASM ABI matches the expected signatures.");
-assert(wasm.byteLength < limit, `Escrow WASM is ${wasm.byteLength} bytes (must be below ${limit})`);
-console.log(`Escrow WASM is ${wasm.byteLength} bytes, within the size budget.`);

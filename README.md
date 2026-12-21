@@ -265,7 +265,7 @@ npx tsx scripts/seed-and-verify.ts
 cargo test --locked
 make -C contracts/trustpay-escrow build
 
-# With Node.js 24 installed, run the same size and ABI gate as CI
+# With Node.js 24 installed, run the ABI check and enforce the size budget
 npm ci --prefix frontend --legacy-peer-deps --ignore-scripts
 make -C contracts/trustpay-escrow check-wasm
 
@@ -277,9 +277,10 @@ stellar contract deploy \
 ```
 
 To build with the Stellar CLI, run `stellar contract build -- --locked` from
-`contracts/trustpay-escrow`. CI requires a WASM artifact smaller than 49,152
-bytes (48 KiB) with a valid `contractspecv0` section and the expected escrow
-query and payout signatures.
+`contracts/trustpay-escrow`. The ABI check requires a valid
+`contractspecv0` section with the expected escrow query and payout signatures.
+Pull request CI reports WASM size failures as advisory. Push CI and
+`make check-wasm` enforce the budget of fewer than 49,152 bytes (48 KiB).
 
 ### 2. Backend API Setup
 

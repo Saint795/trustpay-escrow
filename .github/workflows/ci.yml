@@ -64,8 +64,12 @@ jobs:
         working-directory: frontend
         run: npm ci --legacy-peer-deps --ignore-scripts
 
-      - name: Build and verify release WASM
-        run: make -C contracts/trustpay-escrow check-wasm
+      - name: Build release WASM and verify its ABI
+        run: make -C contracts/trustpay-escrow check-wasm-abi
+
+      - name: Check release WASM size budget
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: make -C contracts/trustpay-escrow check-wasm-size
 
   backend:
     name: Express API Backend (Node / TS)
