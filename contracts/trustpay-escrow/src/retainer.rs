@@ -95,6 +95,10 @@ pub(crate) fn create_retainer(
         sequential_milestones: false,
         deadline: None,
         recipients: None,
+        freelancer_accepted: true,
+        assigned_at: env.ledger().timestamp(),
+        review_period_secs: crate::DEFAULT_REVIEW_PERIOD_SECS,
+        dispute_timeout_secs: crate::DEFAULT_DISPUTE_TIMEOUT_SECS,
     };
     let schedule = RetainerSchedule {
         rate_per_epoch,
