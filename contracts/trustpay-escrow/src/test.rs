@@ -2498,3 +2498,270 @@ fn test_atomic_mutual_cancel_requires_both_parties_and_exact_split() {
 }
 
 
+            &env.current_contract_address(),
+            &freelancer,
+            &arbiter,
+            &token,
+            &amounts,
+            &false,
+        )
+    }
+
+    pub fn assign_freelancer(env: Env, escrow_id: Address, project_id: u64, freelancer: Address) {
+        let client = TrustPayEscrowClient::new(&env, &escrow_id);
+        client.assign_freelancer(&project_id, &freelancer);
+    }
+
+    pub fn approve_milestone(env: Env, escrow_id: Address, project_id: u64, milestone_index: u32) {
+        let client = TrustPayEscrowClient::new(&env, &escrow_id);
+        client.approve_milestone(&project_id, &milestone_index, &None);
+    }
+
+    pub fn cancel_unassigned_project(env: Env, escrow_id: Address, project_id: u64) {
+        let client = TrustPayEscrowClient::new(&env, &escrow_id);
+        client.cancel_unassigned_project(&project_id);
+    }
+
+    pub fn submit_milestone(env: Env, escrow_id: Address, project_id: u64, milestone_index: u32, hash: String) {
+        let client = TrustPayEscrowClient::new(&env, &escrow_id);
+        client.submit_milestone(&project_id, &milestone_index, &hash);
+    }
+
+    pub fn raise_dispute(env: Env, escrow_id: Address, project_id: u64) {
+        let client = TrustPayEscrowClient::new(&env, &escrow_id);
+        client.raise_dispute(&env.current_contract_address(), &project_id);
+    }
+
+    pub fn resolve_dispute(
+        env: Env,
+        escrow_id: Address,
+        project_id: u64,
+        client_amount: i128,
+        freelancer_amount: i128,
+    ) {
+        let client = TrustPayEscrowClient::new(&env, &escrow_id);
+        client.resolve_dispute(&project_id, &client_amount, &freelancer_amount, &None);
+    }
+}
+
+#[test]
+fn test_dao_executor_contract_full_escrow_lifecycle() {
+    let env = Env::default();
+
+    let escrow_id = env.register(TrustPayEscrow, ());
+    let escrow_client = TrustPayEscrowClient::new(&env, &escrow_id);
+
+    let dao_client_id = env.register(MockDaoExecutor, ());
+    let dao_client = MockDaoExecutorClient::new(&env, &dao_client_id);
+
+    let dao_freelancer_id = env.register(MockDaoExecutor, ());
+    let dao_freelancer = MockDaoExecutorClient::new(&env, &dao_freelancer_id);
+
+    let dao_arbiter_id = env.register(MockDaoExecutor, ());
+    let dao_arbiter = MockDaoExecutorClient::new(&env, &dao_arbiter_id);
+
+    let token_admin = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(token_admin.clone());
+    let token_id = sac.address();
+    let token_client = token::Client::new(&env, &token_id);
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_id);
+
+    env.mock_all_auths();
+    token_admin_client.mint(&dao_client_id, &2500);
+    env.set_auths(&[]);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(500);
+    amounts.push_back(500);
+
+    // 1. DAO Executor funds unassigned project via cross-contract invocation, assigns DAO freelancer, approves milestone 0
+    let p1 = dao_client.create_project(&escrow_id, &None, &dao_arbiter_id, &token_id, &amounts);
+    dao_client.assign_freelancer(&escrow_id, &p1, &dao_freelancer_id);
+    dao_freelancer.submit_milestone(&escrow_id, &p1, &0, &String::from_str(&env, "ipfs://dao-deliverable-1"));
+    dao_client.approve_milestone(&escrow_id, &p1, &0);
+    assert_eq!(token_client.balance(&dao_freelancer_id), 500);
+
+    // DAO Client raises dispute, DAO Arbiter resolves remaining 500 (200 back to DAO client, 300 to DAO freelancer)
+    dao_client.raise_dispute(&escrow_id, &p1);
+    dao_arbiter.resolve_dispute(&escrow_id, &p1, &200, &300);
+    assert_eq!(token_client.balance(&dao_freelancer_id), 800);
+    assert_eq!(token_client.balance(&dao_client_id), 1700);
+
+    // 2. DAO Executor funds & cancels an unassigned project via create_project_multisig + cancel_unassigned_project
+    let mut arbiters = Vec::new(&env);
+    arbiters.push_back(dao_arbiter_id.clone());
+    arbiters.push_back(Address::generate(&env));
+    let mut single_amount = Vec::new(&env);
+    single_amount.push_back(600);
+    let p2 = dao_client.create_project_multisig(&escrow_id, &None, &arbiters, &token_id, &single_amount);
+    assert_eq!(token_client.balance(&dao_client_id), 1100);
+    dao_client.cancel_unassigned_project(&escrow_id, &p2);
+    assert_eq!(token_client.balance(&dao_client_id), 1700);
+
+    // 3. DAO Executor funds & settles via lock_escrow (verifying no duplicate require_auth panic)
+    let p3 = dao_client.lock_escrow(&escrow_id, &dao_freelancer_id, &dao_arbiter_id, &token_id, &single_amount);
+    dao_freelancer.submit_milestone(&escrow_id, &p3, &0, &String::from_str(&env, "ipfs://dao-lock-escrow"));
+    dao_client.approve_milestone(&escrow_id, &p3, &0);
+    assert_eq!(token_client.balance(&dao_freelancer_id), 1400);
+    assert_eq!(escrow_client.get_project(&p3).state, ProjectState::Completed);
+}
+
+#[test]
+fn test_custom_account_check_auth_end_to_end() {
+    use soroban_sdk::xdr::{
+        InvokeContractArgs, ScAddress, ScVal, SorobanAddressCredentials,
+        SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+        SorobanCredentials,
+    };
+    use soroban_sdk::{IntoVal, TryFromVal};
+
+    let env = Env::default();
+
+    let escrow_id = env.register(TrustPayEscrow, ());
+    let escrow_client = TrustPayEscrowClient::new(&env, &escrow_id);
+
+    let wallet_client_id = env.register(MockCustomAccount, ());
+    let wallet_client = MockCustomAccountClient::new(&env, &wallet_client_id);
+
+    let wallet_freelancer_id = env.register(MockCustomAccount, ());
+    let wallet_freelancer = MockCustomAccountClient::new(&env, &wallet_freelancer_id);
+
+    let arbiter_addr = Address::generate(&env);
+
+    let token_admin = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(token_admin.clone());
+    let token_id = sac.address();
+    let token_client = token::Client::new(&env, &token_id);
+    let token_admin_client = token::StellarAssetClient::new(&env, &token_id);
+
+    env.mock_all_auths();
+    token_admin_client.mint(&wallet_client_id, &1000);
+    env.set_auths(&[]);
+
+    let mut amounts = Vec::new(&env);
+    amounts.push_back(400);
+    let empty_sub = soroban_sdk::xdr::VecM::default();
+    let to_sc_val = |v: soroban_sdk::Val| -> ScVal { ScVal::try_from_val(&env, &v).unwrap() };
+    let to_sc_addr = |a: &Address| -> ScAddress {
+        match to_sc_val(a.to_val()) {
+            ScVal::Address(sc) => sc,
+            _ => panic!("expected ScVal::Address"),
+        }
+    };
+
+    // Helper to build a real SorobanAuthorizationEntry that triggers CustomAccountInterface::__check_auth
+    let build_auth = |signer: &Address,
+                      nonce: i64,
+                      contract: &Address,
+                      fn_name: &str,
+                      sc_args: soroban_sdk::xdr::VecM<ScVal>,
+                      sub_invocations: soroban_sdk::xdr::VecM<SorobanAuthorizedInvocation>|
+     -> SorobanAuthorizationEntry {
+        SorobanAuthorizationEntry {
+            credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+                address: to_sc_addr(signer),
+                nonce,
+                signature_expiration_ledger: 1000,
+                signature: ScVal::Void,
+            }),
+            root_invocation: SorobanAuthorizedInvocation {
+                function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                    contract_address: to_sc_addr(contract),
+                    function_name: fn_name.try_into().unwrap(),
+                    args: sc_args,
+                }),
+                sub_invocations,
+            },
+        }
+    };
+
+    // 1. Custom Account client funds via lock_escrow (includes token.transfer sub-invocation)
+    let transfer_sub = SorobanAuthorizedInvocation {
+        function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+            contract_address: to_sc_addr(&token_id),
+            function_name: "transfer".try_into().unwrap(),
+            args: [
+                to_sc_val(wallet_client_id.to_val()),
+                to_sc_val(escrow_id.to_val()),
+                to_sc_val(400_i128.into_val(&env)),
+            ]
+            .as_slice()
+            .try_into()
+            .unwrap(),
+        }),
+        sub_invocations: empty_sub.clone(),
+    };
+
+    env.set_auths(&[build_auth(
+        &wallet_client_id,
+        1,
+        &escrow_id,
+        "lock_escrow",
+        [
+            to_sc_val(wallet_client_id.to_val()),
+            to_sc_val(wallet_freelancer_id.to_val()),
+            to_sc_val(arbiter_addr.to_val()),
+            to_sc_val(token_id.to_val()),
+            to_sc_val(amounts.to_val()),
+            to_sc_val(false.into_val(&env)),
+        ]
+        .as_slice()
+        .try_into()
+        .unwrap(),
+        [transfer_sub].as_slice().try_into().unwrap(),
+    )]);
+
+    let project_id = escrow_client.lock_escrow(
+        &wallet_client_id,
+        &wallet_freelancer_id,
+        &arbiter_addr,
+        &token_id,
+        &amounts,
+        &false,
+    );
+    assert_eq!(wallet_client.auth_count(), 1);
+
+    // 2. Custom Account freelancer submits milestone (triggers __check_auth on freelancer wallet)
+    let deliverable = String::from_str(&env, "ipfs://custom-account-deliverable");
+
+    env.set_auths(&[build_auth(
+        &wallet_freelancer_id,
+        1,
+        &escrow_id,
+        "submit_milestone",
+        [
+            to_sc_val(project_id.into_val(&env)),
+            to_sc_val(0_u32.into_val(&env)),
+            to_sc_val(deliverable.to_val()),
+        ]
+        .as_slice()
+        .try_into()
+        .unwrap(),
+        empty_sub.clone(),
+    )]);
+    escrow_client.submit_milestone(&project_id, &0, &deliverable);
+    assert_eq!(wallet_freelancer.auth_count(), 1);
+
+    // 3. Custom Account client approves milestone & settles payout to Custom Account freelancer
+    env.set_auths(&[build_auth(
+        &wallet_client_id,
+        2,
+        &escrow_id,
+        "approve_milestone",
+        [
+            to_sc_val(project_id.into_val(&env)),
+            to_sc_val(0_u32.into_val(&env)),
+            to_sc_val(Option::<Address>::None.into_val(&env)),
+        ]
+        .as_slice()
+        .try_into()
+        .unwrap(),
+        empty_sub,
+    )]);
+    escrow_client.approve_milestone(&project_id, &0, &None);
+
+    assert_eq!(wallet_client.auth_count(), 2);
+    assert_eq!(token_client.balance(&wallet_freelancer_id), 400);
+    assert_eq!(escrow_client.get_project(&project_id).state, ProjectState::Completed);
+}
+

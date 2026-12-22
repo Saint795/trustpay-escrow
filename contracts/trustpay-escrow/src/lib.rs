@@ -357,12 +357,13 @@ impl TrustPayEscrow {
         milestone_amounts: Vec<i128>,
         yield_enabled: bool,
     ) -> Result<u64, EscrowError> {
+        client.require_auth();
         if arbiters.len() < 2 {
             return Err(EscrowError::InvalidArbiterPanel);
         }
         let primary_arbiter = arbiters.get(0).ok_or(EscrowError::InvalidArbiterPanel)?;
-        let project_id = Self::create_project(
-            env.clone(),
+        let project_id = Self::create_project_internal(
+            &env,
             client,
             freelancer,
             primary_arbiter,
@@ -386,9 +387,28 @@ impl TrustPayEscrow {
         yield_enabled: bool,
     ) -> Result<u64, EscrowError> {
         client.require_auth();
+        Self::create_project_internal(
+            &env,
+            client,
+            freelancer,
+            arbiter,
+            token,
+            milestone_amounts,
+            yield_enabled,
+        )
+    }
 
+    fn create_project_internal(
+        env: &Env,
+        client: Address,
+        freelancer: Option<Address>,
+        arbiter: Address,
+        token: Address,
+        milestone_amounts: Vec<i128>,
+        yield_enabled: bool,
+    ) -> Result<u64, EscrowError> {
         let mut total_amount: i128 = 0;
-        let mut milestones = Vec::new(&env);
+        let mut milestones = Vec::new(env);
 
         for amount in milestone_amounts.iter() {
             if amount <= 0 {
@@ -411,10 +431,10 @@ impl TrustPayEscrow {
         }
 
         // Transfer total funds from client to contract
-        let token_client = token::Client::new(&env, &token);
+        let token_client = token::Client::new(env, &token);
         token_client.transfer(&client, &env.current_contract_address(), &total_amount);
-        add_locked_liability(&env, &token, total_amount)?;
-        assert_token_solvency(&env, &token)?;
+        add_locked_liability(env, &token, total_amount)?;
+        assert_token_solvency(env, &token)?;
 
         // Principal split calculation (overflow-safe 70/30)
         let (principal_blend, principal_liquid) = if yield_enabled {
@@ -423,7 +443,7 @@ impl TrustPayEscrow {
             (0, total_amount)
         };
 
-        let mut arbiters = Vec::new(&env);
+        let mut arbiters = Vec::new(env);
         arbiters.push_back(arbiter.clone());
 
         let project = Project {
@@ -441,7 +461,6 @@ impl TrustPayEscrow {
             accrued_yield: 0,
             arbiters,
             dispute_raised_at: 0,
-            deadline: None,
             use_global_arbiter_pool: false,
             sequential_milestones: false,
             deadline: None,
@@ -457,9 +476,9 @@ impl TrustPayEscrow {
             .checked_add(1)
             .ok_or(EscrowError::ArithmeticOverflow)?;
 
-        save_project(&env, project_id, &project);
+        save_project(env, project_id, &project);
         env.storage().instance().set(&DataKey::ProjectCount, &project_id);
-        extend_instance_ttl(&env);
+        extend_instance_ttl(env);
 
         env.events().publish(
             (symbol_short!("project"), symbol_short!("created")),
@@ -826,8 +845,9 @@ impl TrustPayEscrow {
         milestone_amounts: Vec<i128>,
         yield_enabled: bool,
     ) -> Result<u64, EscrowError> {
-        Self::create_project(
-            env,
+        client.require_auth();
+        Self::create_project_internal(
+            &env,
             client,
             Some(freelancer),
             arbiter,
