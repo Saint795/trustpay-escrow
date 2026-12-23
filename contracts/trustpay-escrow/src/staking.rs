@@ -3,6 +3,7 @@ use soroban_sdk::{contracttype, symbol_short, token, Address, Env, Vec};
 use crate::{
     add_locked_liability, assert_token_solvency, sub_locked_liability,
     transfer_in_and_verify_delta, treasury_recipient, DataKey, Project,
+    MAX_APPROVED_ARBITERS,
 };
 
 pub const UNBONDING_COOLDOWN_SECS: u64 = 7 * 24 * 60 * 60; // 7 days (604,800s)
@@ -377,6 +378,10 @@ fn mul_bps(amount: i128, bps: u32) -> i128 {
 fn add_to_approved_arbiters(env: &Env, arbiter: &Address) {
     let mut list = crate::TrustPayEscrow::get_approved_arbiters(env.clone());
     if !contains_address(&list, arbiter) {
+        assert!(
+            list.len() < MAX_APPROVED_ARBITERS,
+            "Approved arbiter registry capacity reached"
+        );
         list.push_back(arbiter.clone());
         env.storage()
             .instance()
